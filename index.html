@@ -50,7 +50,15 @@
       <button class="big" data-act="demo">Try the demo roadbook</button>
       <p class="small">Train off public roads or let a passenger hold the phone. Traffic comes first.</p>
     </section>
-    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <pre id="debug" hidden></pre>
+    <div id="notices">
+      <button id="btnResume" hidden></button>
+      <div id="offRoute" role="status" hidden>
+        <span id="offText"></span>
+        <button id="btnNearest">Snap to nearest waypoint</button>
+      </div>
+      <div id="toast" role="status" aria-live="polite" hidden></div>
+    </div>
   </main>
 
   <!-- ============ Bottom controls ============ -->
@@ -58,7 +66,8 @@
     <div id="simBar" class="bar" hidden>
       <button id="btnSimPlay">Play</button>
       <label><input id="simSpeed" type="range" min="0" max="120" step="5" aria-label="Simulated speed"><output id="simOut"></output></label>
-      <button id="btnSimExit">Exit sim</button>
+      <button id="btnSimDetour" aria-pressed="false">Detour</button>
+      <button id="btnSimExit">Exit</button>
     </div>
     <div id="calBar" hidden>
       <p id="calText"></p>
@@ -116,9 +125,26 @@
     </fieldset>
 
     <fieldset>
-      <legend>GPS filter</legend>
-      <label class="row">Ignore moves under <input type="range" id="optMove" min="2" max="10" step="1"><output id="outMove"></output></label>
-      <label class="row">Ignore accuracy worse than <input type="range" id="optAcc" min="10" max="50" step="5"><output id="outAcc"></output></label>
+      <legend>Tracking</legend>
+      <label class="row">Follow by <select id="optMode">
+        <option value="auto">Automatic</option>
+        <option value="coord">Coordinates</option>
+        <option value="trip">Tripmeter</option></select></label>
+      <p id="modeInfo" class="small"></p>
+      <label class="row">Vehicle <select id="optVehicle">
+        <option value="default">Standard</option>
+        <option value="cycling">Road bike</option>
+        <option value="motorcycle">Motorcycle</option>
+        <option value="car">Car</option>
+        <option value="custom">Custom</option></select></label>
+      <label class="row">Capture radius <input type="range" data-track="captureRadius" min="15" max="60" step="5"><output></output></label>
+      <label class="row">Off route beyond <input type="range" data-track="offRouteMeters" min="30" max="200" step="10"><output></output></label>
+      <label class="row">Ignore moves under <input type="range" data-track="minMoveMeters" min="2" max="10" step="0.5"><output></output></label>
+      <label class="row">Ignore accuracy worse than <input type="range" data-track="maxAccuracyMeters" min="10" max="50" step="5"><output></output></label>
+      <label class="row">Check riding direction (CAP) <input type="checkbox" data-track="headingCheck"></label>
+      <label class="row">Correct trip at each waypoint <input type="checkbox" data-track="syncTrip"></label>
+      <label class="row">Restart partial at each waypoint <input type="checkbox" data-track="autoResetPartial"></label>
+      <label class="row">Debug overlay <input type="checkbox" id="optDebug"></label>
     </fieldset>
 
     <fieldset>

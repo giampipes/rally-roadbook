@@ -45,16 +45,51 @@ that is not https. To test GPS on the phone before publishing:
 |---|---|
 | −0.1 / −0.01 / +0.01 / +0.1 | Correct the trip. Hold to repeat. |
 | Prev / Next | Snap the trip to a note (or PDF marker) and zero the partial. Tap quickly to walk through several. |
-| Lock scroll / Live follow | Stop the strip to read ahead, then return to your position. Dragging the strip locks it too. |
+| Lock scroll / Live follow | Stop the strip to read ahead, then return to your position. Dragging the strip pauses it for 5 seconds; **Resume Live GPS** returns at once. |
 | Tap **Trip km** or **Reset** | Reset, or type an exact distance. |
 | Tap **Partial** | Zero the partial. |
 
-With `.rdbk` files the partial restarts by itself at each note, so it compares directly with the printed one.
+The partial restarts by itself at each note, so it compares directly with the printed one (can be switched off in the menu).
 Leaving Sim mode brings back your real trip.
 
 **Keyboard / Bluetooth remote:** `+` `-` = ±0.01, `→` `←` = ±0.1, `↓` `↑` = next / previous note, `Space` = lock scroll
 (play/pause in Sim mode). Menu > *Remote keys* shows the name of any key received; assign it in `KEYMAP` in `js/config.js`.
 The remote must act as a *keyboard*: volume and media buttons are not passed on to web pages.
+
+## How the app follows you
+
+The active note has a red bar while you approach it and turns green while you are at it.
+
+| | Coordinates (Mode A) | Tripmeter (Mode B) |
+|---|---|---|
+| Used for | `.rdbk` and OpenRally files with coordinates | PDFs, files without coordinates, or a route more than 5 km away |
+| A note is reached | when you come within the capture radius | when the trip reaches its distance |
+| The next note becomes active | when you move away again, or reach the one after it | 25 m further on (the capture radius), or at the next distance |
+| Trip | corrected at every note (can be switched off) | only by you |
+| Off-route warning | yes, with **Snap to nearest waypoint** | not possible: a PDF does not contain the route |
+
+Menu > *Tracking* > *Follow by* overrides the automatic choice. A trip corrected with the ± buttons is left alone at the next note.
+
+**Sim mode** sends made-up GPS positions (Mode A) or distances (Mode B) through the same engine. **Detour** leaves the route,
+to try the warning. The overlay shows the mode, the distance to the next note, the GPS quality and the last trigger; *Debug
+overlay* in the menu keeps it on during real rides.
+
+### Tuning
+
+Choose your **Vehicle** in the menu first, then use the sliders. All thresholds and presets are at the top of
+`js/trackingEngine.js` (`TRACKING_CONFIG`, `TRACKING_PRESETS`). Slider values saved on the phone win over the file.
+
+| | Road bike | Motorcycle | Car | If too low | If too high |
+|---|---|---|---|---|---|
+| `captureRadius` | 20 m | 30 m | 35 m | notes are missed | notes come early, close junctions blur |
+| `minMoveMeters` | 3 m | 4 m | 5 m | trip creeps at standstill | tight bends are cut short |
+| `maxAccuracyMeters` | 15 m | 20 m | 25 m | gaps under trees or between houses | bad fixes distort the trip |
+| `exitMeters` | 6 m | 10 m | 12 m | advances before the junction | advances late |
+| `offRouteMeters` | 40 m | 60 m | 80 m | false warnings | late warnings |
+
+These are starting points, not measured values. Ride a short known loop with the debug overlay on and look at *Last*:
+`exited (closest 22 m)` with a 25 m radius means you nearly missed the note, so increase the radius. Speed hardly matters for
+the radius, because the app checks the whole line between two GPS fixes.
 
 ## PDF calibration
 
@@ -91,7 +126,9 @@ voice notes (they have a button), and photos bundled separately in the archive.
     css/style.css       layout, light and dark colours
     js/config.js        defaults, key mapping, CDN addresses
     js/app.js           interface, tripmeter, auto-scroll, simulator, calibration
-    js/geo.js           distance formula and GPS jitter filter
+    js/trackingEngine.js  thresholds, GPS filter, waypoint state machine, trip, off-route recovery
+    js/simulator.js     fake GPS for sim mode
+    js/geo.js           Haversine distance and other geometry
     js/parser.js        .rdbk, OpenRally and best-effort parsers
     js/pdfview.js       PDF strip and distance detection
     js/tulip.js         tulip drawing
@@ -99,3 +136,4 @@ voice notes (they have a button), and photos bundled separately in the archive.
     js/storage.js       remembers the last file, trip and settings
     sw.js, manifest.json, icons/     installation and offline start
     samples/            files to try the import with
+    tests/              engine tests: node --test tests/*.mjs

@@ -82,12 +82,29 @@ button:disabled { opacity: .35; }
 }
 #lineTag:empty { display: none; }
 #line.preview { border-top-style: dashed; }
+/* Green = you are at the note right now. */
+#stage.at-note { --mark: var(--go); --on-mark: var(--on-go); }
+#stage.at-note #line { border-top-color: var(--mark); }
+#stage.at-note #line::before { border-left-color: var(--mark); } #stage.at-note #line::after { border-right-color: var(--mark); }
+#stage.at-note #lineTag { background: var(--mark); color: var(--on-mark); }
 
+/* Messages stack at the bottom of the strip; only their buttons take taps. */
+#notices { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 3; display: grid; gap: 6px; pointer-events: none; }
+#notices button { pointer-events: auto; }
+#btnResume { justify-self: center; min-height: 52px; padding: 6px 18px; background: var(--red); color: var(--on-red); font-size: 18px; }
+#offRoute {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 6px 12px;
+  border: 3px solid var(--red); border-radius: 6px; background: var(--bg); font-weight: 700; line-height: 1.15;
+}
+#offRoute button { flex: 0 1 172px; min-height: 52px; line-height: 1.1; }
+#debug {
+  position: absolute; left: 0; top: 0; z-index: 2; margin: 0; padding: 4px 8px; max-width: calc(100% - 142px); pointer-events: none;
+  white-space: pre-wrap; background: rgb(0 0 0 / .82); color: #fff; font: 600 11.5px/1.35 ui-monospace, Menlo, monospace; border-radius: 0 0 6px 0;
+}
 #toast {
-  position: absolute; left: 10px; right: 10px; z-index: 3; padding: 10px 12px; border-radius: 6px;
+  padding: 10px 12px; border-radius: 6px;
   background: var(--fg); color: var(--bg); font-weight: 650; text-align: center;
 }
-#toast { bottom: 10px; }
 #toast.bad { background: var(--red); color: var(--on-red); }
 
 #welcome {
@@ -124,6 +141,8 @@ button:disabled { opacity: .35; }
 .wp .limit.end { border-color: var(--dim); text-decoration: line-through; }
 .wp.past { background: var(--past); }
 .wp.next { box-shadow: inset 6px 0 0 var(--red); }
+/* "Passing" is shown by colour and by the word on the tag. */
+.wp.reached { box-shadow: inset 10px 0 0 var(--go), inset 0 0 0 3px var(--go); }
 .block { padding: 8px 10px; border-bottom: 2px solid var(--rule); font-weight: 650; }
 .block img { display: block; max-width: 100%; max-height: 60vh; margin: auto; }
 
@@ -145,7 +164,7 @@ button:disabled { opacity: .35; }
 .adjust button { font-size: 23px; font-weight: 850; font-variant-numeric: tabular-nums; }
 .main button { font-size: 17px; }
 .main small { display: block; font-size: 13px; font-weight: 600; }
-#simBar { align-items: center; } #simBar button { flex: 0 0 82px; min-height: 50px; }
+#simBar { align-items: center; } #simBar button { flex: 0 0 66px; min-height: 50px; font-size: 15px; }
 #simBar label { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #simBar input { width: 100%; height: 30px; } #simOut { text-align: center; font-weight: 800; font-variant-numeric: tabular-nums; }
 #calText { margin: 2px 4px 8px; font-weight: 600; }
@@ -166,6 +185,7 @@ legend { font-weight: 800; padding: 0 8px 0 0; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; font-weight: 600; }
 .row input[type="checkbox"] { width: 30px; height: 30px; flex: none; }
 .row input[type="range"] { flex: 1 1 110px; min-width: 90px; height: 34px; }
+select { font: inherit; color: inherit; background: var(--key); border: 2px solid var(--rule); border-radius: 6px; min-height: 44px; padding: 0 8px; }
 .row output { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
 kbd { border: 1px solid var(--rule); border-radius: 4px; padding: 0 6px; font: 600 14px ui-monospace, monospace; }
 .inputRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 4px; }

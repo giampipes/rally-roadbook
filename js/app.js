@@ -1,10 +1,13 @@
 /* =====================================================================
- * app.js - user interface, tripmeter and auto-scroll.
- * All distances are kept in metres; the screen shows km.
+ * app.js - user interface and auto-scroll.
+ * Where you are in the roadbook is decided by trackingEngine.js; this file
+ * draws it. All distances are kept in metres; the screen shows km.
  * ===================================================================== */
 
 import { CDN, DEFAULT_SETTINGS, KEYMAP } from './config.js';
-import { GpsFilter, interpolate } from './geo.js';
+import { interpolate } from './geo.js';
+import { TrackingEngine, TRACKING_CONFIG, TRACKING_PRESETS, APPROACH, REACHED, FINISHED } from './trackingEngine.js';
+import { RouteSimulator } from './simulator.js';
 import { parseRoadbook, sniff } from './parser.js';
 import { drawTulip } from './tulip.js';
 import { demoRoadbook } from './demo.js';
@@ -18,17 +21,22 @@ const km = m => (m / 1000).toFixed(2);
 
 const settings = { ...DEFAULT_SETTINGS, ...store.load('settings', {}) };
 settings.crop = { ...DEFAULT_SETTINGS.crop, ...settings.crop };
+settings.tracking = { ...settings.tracking };
 
-const trip = { total: 0, base: 0 };     // partial = total - base
 let book = null;                        // {type:'wp'|'pdf', name, key, points:[{m,y}], ...}
-let follow = true;                      // strip follows the distance
+let follow = true;                      // strip follows your position
 let calibrating = false;
-let current = -1;                       // index of the last point passed
-const sim = { on: false, playing: false, stash: null };
-const gps = { watch: null, filter: null, lastFix: 0, heading: null };
+let sim = null;                         // RouteSimulator while sim mode is on
+let simStash = null;                    // your real trip, restored after sim mode
+let gpsOn = false;
 let lastReport = null, lastFile = null;
 
 const scroller = $('scroller'), strip = $('strip');
+
+const trackingConfig = () => ({ ...TRACKING_CONFIG, ...TRACKING_PRESETS[settings.vehicle], ...settings.tracking });
+let ready = false;                      // set once this file has been read to the end
+const engine = new TrackingEngine({ config: trackingConfig(), onChange: () => { if (ready) render(); }, onEvent: e => onEngineEvent(e) });
+engine.setPreferredMode(settings.trackingMode);
 
 /* =========================== Small helpers =========================== */
 
@@ -119,7 +127,8 @@ async function openDemo(opts = {}) {
 }
 
 function showBook(next, opts) {
-  if (sim.on) exitSim(true);
+  if (sim) exitSim(true);
+  opening = true;
   setCalibrating(false);
   book?.view?.destroy();
   book = next;
@@ -127,13 +136,14 @@ function showBook(next, opts) {
   $('welcome').hidden = true; $('line').hidden = false;
   hideToast(); closeDialogs();
   if (book.type === 'wp') renderWaypoints(book.model);
-  if (opts.restore && !opts.fresh) { Object.assign(trip, store.load('trip', {})); }
-  else { trip.total = trip.base = 0; saveTrip(); }
-  current = -1;
-  follow = true;
-  relayout(true);
-  current = indexAt(trip.total);          // do not disturb a restored partial
-  afterTripChange(true);
+  if (book.type === 'wp') engine.setRoute({ points: book.model.waypoints, track: book.model.track });
+  setFollow(true);
+  relayout(true);                         // for a PDF this also hands its markers to the engine
+  if (opts.restore && !opts.fresh) engine.restore(store.load('trip'));
+  else engine.resetTrip();
+  opening = false;
+  saveTrip();
+  jumpToLive();
   requestWake();
   if (book.type === 'pdf' && book.marks.length < 2) setCalibrating(true);
 }
@@ -216,7 +226,7 @@ function relayout(force = false) {
 
 /** Strip pixel for a distance, or null when a PDF is not calibrated. */
 function yFor(m) {
-  if (!book) return null;
+  if (!book || !book.points.length) return null;
   if (book.type === 'wp') return interpolate(book.points, m);
   if (book.points.length < 2) return null;
   return Math.max(0, Math.min(book.view.height, interpolate(book.points, m, true)));
@@ -226,13 +236,6 @@ function mFor(y) {
   if (!book || book.points.length < 2) return null;
   return interpolate(book.points.map(p => ({ m: p.y, y: p.m })), y, book.type === 'pdf');
 }
-/** Index of the last point at or before a distance (-1 = none). */
-function indexAt(m) {
-  let i = -1;
-  while (book && i + 1 < book.points.length && book.points[i + 1].m <= m + 0.5) i++;
-  return i;
-}
-
 new ResizeObserver(() => relayout()).observe(scroller);
 new ResizeObserver(() => { if (book?.type === 'wp') relayout(); }).observe(strip);
 
@@ -241,7 +244,7 @@ new ResizeObserver(() => { if (book?.type === 'wp') relayout(); }).observe(strip
 let scrollPos = 0, frameId = 0, lastT = 0;
 
 function jumpToLive() {
-  const y = yFor(trip.total);
+  const y = yFor(engine.position());
   if (y !== null) { scrollPos = y; scroller.scrollTop = y; }
 }
 function kick() { if (!frameId) { lastT = performance.now(); frameId = requestAnimationFrame(frame); } }
@@ -249,16 +252,17 @@ function kick() { if (!frameId) { lastT = performance.now(); frameId = requestAn
 /** Runs only while something moves, to spare the battery. */
 function frame(t) {
   // frameId stays set until the end, so that kick() cannot start a second loop.
-  const dt = Math.min(0.25, Math.max(0, (t - lastT) / 1000));
+  const now = performance.now(), dt = Math.min(0.25, Math.max(0, (t - lastT) / 1000));
   lastT = t;
-  if (sim.playing) simStep(dt);
-  let busy = sim.playing;
-  const y = follow && !calibrating ? yFor(trip.total) : null;
+  let busy = false;
+  const y = follow && !calibrating ? yFor(engine.position(now)) : null;
   if (y !== null) {
-    // Ease towards the target: GPS arrives about once a second, the strip glides.
-    scrollPos += (y - scrollPos) * (1 - Math.exp(-dt / (sim.playing ? 0.1 : 0.35)));
+    // GPS arrives about once a second. The engine extends the position with your
+    // speed in between, and this eases the small corrections: the strip glides.
+    scrollPos += (y - scrollPos) * (1 - Math.exp(-dt / 0.3));
     if (Math.abs(y - scrollPos) < 0.4) scrollPos = y; else busy = true;
     scroller.scrollTop = scrollPos;
+    busy ||= engine.isGliding(now);
   }
   frameId = busy ? requestAnimationFrame(frame) : 0;
 }
@@ -269,57 +273,75 @@ function updatePdf(force) {
   const y = scroller.scrollTop, H = scroller.clientHeight;
   if (force || Math.abs(y - pdfY) > H / 4) { pdfY = y; book.view.update(y - H * settings.linePct / 100, H); }
 }
-scroller.addEventListener('scroll', () => { updatePdf(); if (!follow) showLineTag(); }, { passive: true });
+scroller.addEventListener('scroll', () => {
+  updatePdf();
+  if (!follow) { showLineTag(); extendLock(); }           // still moving under your finger or by momentum
+}, { passive: true });
 
-function setFollow(on) {
+/* The strip stops following in two ways: for good with the Lock button, or
+ * for a few seconds when you drag it to read ahead. */
+let lockUntil = Infinity, touching = false;
+const extendLock = () => { if (lockUntil !== Infinity) lockUntil = Date.now() + engine.config.scrollLockSeconds * 1000; };
+
+function setFollow(on, { brief = false } = {}) {
   if (on && !follow) {
     scroller.style.overflowY = 'hidden';                 // stops leftover momentum on iOS
     requestAnimationFrame(() => { scroller.style.overflowY = ''; });
     scrollPos = scroller.scrollTop;
   }
   follow = on;
+  lockUntil = brief ? 0 : Infinity;
+  if (!on) extendLock();
   const b = $('btnFollow');
   b.innerHTML = on ? 'Lock<small>scroll</small>' : 'Live<small>follow</small>';
   b.classList.toggle('on', !on);
   $('line').classList.toggle('preview', !on);
-  showLineTag();
-  kick();
+  showResume();
+  if (ready) render();
 }
+function showResume() {
+  $('btnResume').hidden = follow || calibrating || !book;
+  $('btnResume').textContent = (engine.running || sim ? 'Resume Live GPS' : 'Back to my position') +
+    (lockUntil === Infinity ? '' : ` (${Math.max(1, Math.ceil((lockUntil - Date.now()) / 1000))})`);
+}
+setInterval(() => {
+  if (follow) return;
+  if (touching) extendLock();
+  if (Date.now() >= lockUntil) setFollow(true); else showResume();
+}, 250);
 
-// Dragging the strip by hand locks the auto-scroll by itself.
 let touchY = null;
-scroller.addEventListener('touchstart', e => { touchY = e.touches[0].clientY; }, { passive: true });
+scroller.addEventListener('touchstart', e => { touchY = e.touches[0].clientY; touching = true; }, { passive: true });
+for (const ev of ['touchend', 'touchcancel']) scroller.addEventListener(ev, () => { touching = false; }, { passive: true });
 scroller.addEventListener('touchmove', e => {
-  if (follow && !calibrating && book && touchY !== null && Math.abs(e.touches[0].clientY - touchY) > 14) setFollow(false);
+  if (follow && !calibrating && book && touchY !== null && Math.abs(e.touches[0].clientY - touchY) > 14) setFollow(false, { brief: true });
 }, { passive: true });
-scroller.addEventListener('wheel', () => { if (follow && !calibrating && book) setFollow(false); }, { passive: true });
+scroller.addEventListener('wheel', () => { if (follow && !calibrating && book) setFollow(false, { brief: true }); }, { passive: true });
 
-/* ============================= Tripmeter ============================= */
+/* ======================= Showing the engine state ===================== */
 
 let savedAt = 0;
-function saveTrip() { if (!sim.on) { store.save('trip', trip); savedAt = Date.now(); } }
+let opening = true;                     // do not overwrite the saved trip before it is restored
+function saveTrip() { if (!sim && !opening) { store.save('trip', engine.snapshot()); savedAt = Date.now(); } }
 
-function setTotal(m) {
-  trip.total = Math.max(0, m);
-  afterTripChange();
-}
+let marked = '';
+/** Called by the engine whenever something changed. */
+function render() {
+  $('hTotal').textContent = km(engine.total);
+  $('hPartial').textContent = km(engine.partial);
+  showGps();
 
-function afterTripChange(force = false) {
-  const i = indexAt(trip.total);
-  if (i !== current || force) {
-    if (i !== current) {
-      current = i;
-      // As in the printed roadbook, the partial restarts at every note.
-      if (book?.type === 'wp' && i >= 0) trip.base = book.points[i].m;
-    }
-    if (book?.type === 'wp') book.model.waypoints.forEach((w, k) => {
-      w.row.classList.toggle('past', k < i);
-      w.row.classList.toggle('next', k === i + 1);
+  const { active, phase } = engine, state = `${active} ${phase}`;
+  if (book?.type === 'wp' && state !== marked) {
+    marked = state;
+    book.model.waypoints.forEach((w, k) => {
+      w.row.classList.toggle('past', k < active || phase === FINISHED);
+      w.row.classList.toggle('next', k === active && phase === APPROACH);
+      w.row.classList.toggle('reached', k === active && phase === REACHED);
     });
   }
-  $('hTotal').textContent = km(trip.total);
-  $('hPartial').textContent = km(Math.max(0, trip.total - trip.base));
-  showLineTag();
+  $('stage').classList.toggle('at-note', !!book && engine.points.length > 0 && phase === REACHED && follow);
+  showLineTag(); showOffRoute(); showDebug();
   if (Date.now() - savedAt > 2000) saveTrip();
   kick();
 }
@@ -327,144 +349,150 @@ function afterTripChange(force = false) {
 /** Tag at the top of the strip: distance left to the next note, or the preview position. */
 function showLineTag() {
   let text = '';
-  if (book) {
-    if (!follow) { const m = mFor(scroller.scrollTop); if (m !== null) text = `preview ${km(Math.max(0, m))}`; }
-    else if (book.points[current + 1] && book.points.length > 2) text = `next in ${km(book.points[current + 1].m - trip.total)}`;
-  }
+  const next = engine.points[engine.active];
+  if (!follow) { const m = mFor(scroller.scrollTop); if (m !== null) text = `preview ${km(Math.max(0, m))}`; }
+  else if (book && next && engine.phase === REACHED) text = `at note ${engine.active + 1}`;
+  else if (book && next && engine.phase === APPROACH) text = `next in ${km(Math.max(0, next.m - engine.position()))}`;
   $('lineTag').textContent = text;
 }
 
-const adjust = m => setTotal(trip.total + m);
+function showGps() {
+  const moving = gpsOn || sim, s = engine.smooth;
+  $('hSpeed').textContent = moving && s.speed !== null ? Math.round(s.speed * 3.6) : '--';
+  $('hCap').textContent = moving && s.heading !== null ? `${Math.round(s.heading) % 360}°` : '--';
+  const lost = gpsOn && engine.lastFixAt && Date.now() - engine.lastFixAt > 6000;
+  const weak = gpsOn && (lost || engine.signal === 'poor' || engine.signal === null);
+  $('hGps').textContent = sim ? 'SIM' : !gpsOn ? 'GPS off' : lost ? 'no signal' : engine.signal === null ? 'waiting' : weak ? 'GPS weak' : 'GPS';
+  $('hAcc').textContent = engine.accuracy === null || lost || !moving ? '--' : '±' + Math.round(engine.accuracy);
+  $('gAcc').classList.toggle('weak', !!weak);
+  if (lost) $('hSpeed').textContent = '--';
+}
 
-const snapped = { i: -1, t: 0 };
-/** Snap the trip to the next (+1) or previous (-1) note / PDF marker. */
+const meters = m => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+
+function showOffRoute() {
+  const o = engine.offRoute, box = $('offRoute');
+  box.hidden = !o || calibrating;
+  if (!o) return;
+  $('offText').textContent = o.kind === 'start' ? `First note is ${meters(o.meters)} away`
+    : o.kind === 'missed' ? `Drift detected: note ${engine.active + 1} is overdue by ${meters(o.meters)}`
+    : `Off route by ${meters(o.meters)}`;
+}
+
+function showDebug() {
+  const on = (sim || settings.debug) && book && !calibrating, d = engine.distanceToActive, s = engine.smooth;
+  $('debug').hidden = !on;
+  if (!on) return;
+  $('debug').textContent = [
+    `Mode   ${engine.mode === 'coord' ? 'Coord Match' : 'Tripmeter'}${engine.far ? ' (route too far)' : ''}`,
+    `Next   ${engine.points.length ? `#${engine.active + 1} ${d === null ? '--' : Math.round(d) + ' m'} ${engine.phase}` : 'no waypoints'}`,
+    `GPS    ${engine.accuracy === null ? '--' : '±' + Math.round(engine.accuracy) + ' m'} ${engine.signal ?? ''}`,
+    `Speed  ${s.speed === null ? '--' : (s.speed * 3.6).toFixed(1)} km/h  CAP ${s.heading === null ? '--' : Math.round(s.heading) % 360 + '°'}`,
+    `Last   ${engine.lastTrigger}`,
+  ].join('\n');
+}
+
+function onEngineEvent(e) {
+  if (e.type === 'mode') {
+    toast(e.mode === 'trip' ? `This route is ${meters(e.meters)} away: following the tripmeter instead of coordinates.` : 'Route found: following its coordinates.', { ms: 6000 });
+  } else if (e.type === 'gap') {
+    toast(`GPS was interrupted: ${km(e.meters)} km added in a straight line. Check your trip.`, { ms: 6000 });
+  } else if (e.type === 'finish') toast('End of the roadbook.');
+  else if (e.type === 'gps-error' && e.code === 1) {
+    stopGps();
+    toast('Location is blocked. Allow it (Precise) for this site or app in the phone settings, then press Start again.', { bad: true, ms: 10000 });
+  }
+  // Codes 2 and 3 (no position, timeout) need no action: the watch goes on.
+}
+
+/* ========================== Manual overrides ========================= */
+
+const adjust = m => { engine.adjust(m); saveTrip(); };
+
+/** Next (+1) / previous (-1) note or PDF marker. */
 function snap(dir) {
-  const pts = book?.points || [];
-  if (!pts.length) return toast(book ? 'Calibrate the PDF first.' : 'Open a roadbook first.');
-  let i;
-  if (Date.now() - snapped.t < 2500 && snapped.i >= 0) i = snapped.i + dir;       // repeated taps walk through the notes
-  else if (dir > 0) i = pts.findIndex(p => p.m > trip.total + 1);
-  else { i = pts.length - 1; while (i >= 0 && pts[i].m >= trip.total - 1) i--; }
-  if (i < 0 || i >= pts.length) return toast(dir > 0 ? 'Last note reached.' : 'First note reached.');
-  Object.assign(snapped, { i, t: Date.now() });
-  trip.base = pts[i].m;
-  setTotal(pts[i].m);
-  setFollow(true);
+  if (!engine.points.length) return toast(book ? 'Calibrate the PDF first.' : 'Open a roadbook first.');
+  if (!engine.step(dir)) return toast(dir > 0 ? 'Last note reached.' : 'First note reached.');
+  sim?.relocate();
+  setFollow(true); saveTrip();
 }
-
 function resetTrip() {
-  trip.total = trip.base = 0; snapped.t = 0; current = -1;
-  gps.filter?.reset();
-  afterTripChange(true); setFollow(true); saveTrip();
+  engine.resetTrip();
+  sim?.relocate();
+  setFollow(true); saveTrip();
 }
+$('btnNearest').onclick = () => {
+  const r = engine.snapNearest();
+  if (!r) return;
+  setFollow(true); saveTrip();
+  toast(`Now aiming for note ${r.index + 1}, ${meters(r.meters)} away.`);
+};
+$('btnResume').onclick = () => setFollow(true);
 
 /* ================================ GPS ================================ */
 
 function startGps() {
   if (!window.isSecureContext) return toast('GPS needs an https:// address. See the README.', { bad: true, ms: 8000 });
   if (!navigator.geolocation) return toast('This browser has no geolocation.', { bad: true });
-  if (sim.on) exitSim();
-  gps.filter = new GpsFilter(settings);
-  gps.lastFix = 0;
-  watchPosition();
+  if (sim) exitSim();
+  gpsOn = true;
+  engine.lastFixAt = 0;
+  engine.start();
   $('btnGps').innerHTML = 'Stop<small>GPS</small>';
   $('btnGps').classList.replace('go', 'on');
-  showGps('waiting', '--', true);
+  render();
   requestWake();
 }
-function watchPosition() {
-  if (gps.watch !== null) navigator.geolocation.clearWatch(gps.watch);
-  gps.watch = navigator.geolocation.watchPosition(onFix, onGpsError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
-}
 function stopGps() {
-  if (gps.watch !== null) navigator.geolocation.clearWatch(gps.watch);
-  gps.watch = null;
+  engine.stop(); engine.beginSession();
+  gpsOn = false;
   $('btnGps').innerHTML = 'Start<small>GPS</small>';
   $('btnGps').classList.replace('on', 'go');
-  showGps('GPS off', '--', false);
-  $('hSpeed').textContent = $('hCap').textContent = '--';
-  saveTrip();
+  render(); saveTrip();
 }
-function showGps(label, value, weak) {
-  $('hGps').textContent = label; $('hAcc').textContent = value; $('gAcc').classList.toggle('weak', weak);
-}
-
-function onFix(p) {
-  if (gps.watch === null || sim.on) return;
-  const c = p.coords;
-  gps.lastFix = Date.now();
-  const r = gps.filter.push({ lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, speed: c.speed, time: p.timestamp });
-  const weak = r.status === 'poor';
-  showGps(weak ? 'GPS weak' : 'GPS', '±' + Math.round(c.accuracy), weak);
-
-  const speed = Number.isFinite(c.speed) && c.speed >= 0 ? c.speed : r.speed ?? 0;
-  if (!weak || c.speed !== null) $('hSpeed').textContent = speed < 0.5 ? '0' : Math.round(speed * 3.6);
-  // The compass course is only meaningful in motion: otherwise keep the last one.
-  if (Number.isFinite(c.heading) && c.heading >= 0 && speed > 1) gps.heading = c.heading;
-  else if (r.heading !== undefined) gps.heading = r.heading;
-  $('hCap').textContent = gps.heading === null ? '--' : `${Math.round(gps.heading) % 360}°`;
-
-  if (r.added) {
-    setTotal(trip.total + r.added);
-    if (r.gap) toast(`GPS was interrupted: ${km(r.added)} km added in a straight line. Check your trip.`, { ms: 6000 });
-  }
-}
-
-function onGpsError(e) {
-  if (e.code === 1) {
-    stopGps();
-    toast('Location is blocked. Allow it (Precise) for this site or app in the phone settings, then press Start again.', { bad: true, ms: 10000 });
-  } else showGps('no signal', '--', true);
-}
-setInterval(() => {                       // no news for a while: say so
-  if (gps.watch !== null && gps.lastFix && Date.now() - gps.lastFix > 6000) { showGps('no signal', '--', true); $('hSpeed').textContent = '--'; }
-}, 2000);
+setInterval(() => { if (gpsOn) showGps(); }, 2000);         // notices when the signal is lost
 
 /* ============================= Simulation ============================ */
 
 function enterSim() {
   closeDialogs();
   if (!book) return toast('Open a roadbook or the demo first.');
-  if (sim.on) return;
+  if (sim) return;
   if (calibrating) setCalibrating(false);
-  if (gps.watch !== null) stopGps();
+  if (gpsOn) stopGps();
   saveTrip();
-  sim.on = true; sim.stash = { ...trip };          // your real trip comes back afterwards
+  simStash = engine.snapshot();
+  engine.beginSession();
+  sim = new RouteSimulator(engine, () => playSim(false));
+  sim.kmh = settings.simSpeed;
+  if (book.type === 'pdf') sim.limit = mFor(book.view.height) ?? Infinity;     // up to the end of the paper
   $('simBar').hidden = false;
-  showGps('SIM', '--', false);
+  $('btnSimDetour').disabled = engine.mode !== 'coord';
+  setDetour(false);
+  render();
   if (book.points.length < 2) toast('Calibrate the PDF to see it scroll.');
 }
 function exitSim(silent) {
   playSim(false);
-  sim.on = false;
+  sim = null;
   $('simBar').hidden = true;
-  Object.assign(trip, sim.stash);
-  current = indexAt(trip.total);
-  showGps('GPS off', '--', false);
-  $('hSpeed').textContent = $('hCap').textContent = '--';
-  afterTripChange(true);
-  if (!silent) toast(`Simulation ended. Trip back to ${km(trip.total)} km.`);
+  engine.beginSession();
+  engine.restore(simStash);
+  render();
+  if (!silent) toast(`Simulation ended. Trip back to ${km(engine.total)} km.`);
 }
 function playSim(on) {
-  if (on && trip.total >= simEnd()) resetTrip();
-  sim.playing = on;
+  if (on && (engine.phase === FINISHED || (engine.points.length && engine.active === engine.points.length - 1 && engine.phase === REACHED))) resetTrip();
+  if (on) { setFollow(true); requestWake(); sim.play(); } else if (sim.playing) sim.pause();
   $('btnSimPlay').textContent = on ? 'Pause' : 'Play';
   $('btnSimPlay').classList.toggle('on', on);
-  $('hSpeed').textContent = on ? settings.simSpeed : '0';
-  if (on) { setFollow(true); requestWake(); }
 }
-function simEnd() {
-  if (!book || !book.points.length) return Infinity;
-  return book.type === 'pdf' ? mFor(book.view.height) ?? Infinity : book.points[book.points.length - 1].m;
+function setDetour(on) {
+  sim.detour = on;
+  $('btnSimDetour').setAttribute('aria-pressed', on);
+  $('btnSimDetour').classList.toggle('on', on);
 }
-function simStep(dt) {
-  const end = simEnd(), next = trip.total + settings.simSpeed / 3.6 * dt;
-  setTotal(Math.min(next, end));
-  const w = book.type === 'wp' ? book.model.waypoints[Math.max(0, current)] : null;
-  const heading = w ? w.bearingOut ?? w.cap : null;
-  $('hCap').textContent = heading === null ? '--' : `${Math.round(heading) % 360}°`;
-  if (next >= end) { playSim(false); toast('End of the roadbook.'); }
-}
+$('btnSimDetour').onclick = () => setDetour(!sim.detour);
 
 /* ========================== PDF calibration ========================== */
 
@@ -482,9 +510,10 @@ function drawMarks() {
     d.append(el('b', '', book.marks[i].km.toFixed(2)));
     strip.append(d);
   });
-  current = indexAt(trip.total);
+  // Tell the engine, but only about new distances: a mere resize must not disturb it.
+  const now = book.points.map(p => p.m).join();
+  if (book.sent !== now) { book.sent = now; engine.setRoute({ points: book.points.map(p => ({ m: p.m })) }); }
   if (calibrating) calText();
-  showLineTag();
 }
 function saveMarks() { store.save(marksKey(), book.marks); drawMarks(); }
 
@@ -499,6 +528,7 @@ function setCalibrating(on) {
   calibrating = on;
   document.body.classList.toggle('calibrating', on);
   $('calBar').hidden = !on;
+  showResume(); showDebug(); showOffRoute();
   if (on) { closeDialogs(); calText(); }
 }
 
@@ -584,7 +614,7 @@ $('btnCopyReport').onclick = async () => {
 
 let wake = null, wakePending = false;
 async function requestWake() {
-  if (!settings.wakeLock || wake || wakePending || document.hidden || !(book || gps.watch !== null)) return showWake();
+  if (!settings.wakeLock || wake || wakePending || document.hidden || !(book || gpsOn)) return showWake();
   if (!navigator.wakeLock) return showWake();
   wakePending = true;
   try {
@@ -604,7 +634,7 @@ document.addEventListener('pointerup', () => requestWake());
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return saveTrip();
   requestWake();                                       // the system drops the lock in the background
-  if (gps.watch !== null) watchPosition();             // iOS may have frozen the old watch
+  if (gpsOn) engine.resume();                          // iOS may have frozen the old watch
 });
 window.addEventListener('pagehide', saveTrip);
 
@@ -624,7 +654,7 @@ const actions = {
   demo: () => openDemo(),
   sim: enterSim,
   inspect: showInspector,
-  calibrate: () => { if (sim.on) exitSim(); setCalibrating(true); },
+  calibrate: () => { if (sim) exitSim(); setCalibrating(true); },
 };
 document.querySelectorAll('[data-act]').forEach(b => { b.onclick = () => actions[b.dataset.act](); });
 $('file').onchange = async e => {
@@ -642,19 +672,19 @@ $('btnMenu').onclick = () => {
     : `${book.model.title}${book.model.author ? ' by ' + book.model.author : ''}: ${book.model.waypoints.length} notes, ${km(book.points[book.points.length - 1].m)} km, ${book.model.format}`;
   $('pdfOptions').hidden = book?.type !== 'pdf';
   $('btnInspect').disabled = !lastReport;
-  showWake();
+  showWake(); showMode();
   $('menu').showModal();
 };
-$('btnTrip').onclick = $('btnReset').onclick = () => { $('tripInput').value = km(trip.total); $('tripDialog').showModal(); };
+$('btnTrip').onclick = $('btnReset').onclick = () => { $('tripInput').value = km(engine.total); $('tripDialog').showModal(); };
 $('btnTripZero').onclick = () => { resetTrip(); $('tripDialog').close(); };
 $('tripForm').addEventListener('submit', e => {
   const m = readKm($('tripInput'));
   if (m === null) { e.preventDefault(); $('tripInput').select(); return; }
-  setTotal(m); setFollow(true); saveTrip();
+  engine.setTotal(m); setFollow(true); saveTrip();
 });
-$('btnPartial').onclick = () => { trip.base = trip.total; afterTripChange(); saveTrip(); };
+$('btnPartial').onclick = () => { engine.resetPartial(); saveTrip(); };
 $('btnFollow').onclick = () => setFollow(!follow);
-$('btnGps').onclick = () => gps.watch === null ? startGps() : stopGps();
+$('btnGps').onclick = () => gpsOn ? stopGps() : startGps();
 $('btnNext').onclick = () => snap(1);
 $('btnPrev').onclick = () => snap(-1);
 $('btnSimPlay').onclick = () => playSim(!sim.playing);
@@ -678,7 +708,7 @@ document.querySelectorAll('[data-adj]').forEach(b => {
 const keyActions = {
   plus: () => adjust(10), minus: () => adjust(-10), plusBig: () => adjust(100), minusBig: () => adjust(-100),
   next: () => snap(1), prev: () => snap(-1),
-  space: () => sim.on ? playSim(!sim.playing) : setFollow(!follow),
+  space: () => sim ? playSim(!sim.playing) : setFollow(!follow),
   gps: () => $('btnGps').click(),
 };
 document.addEventListener('keydown', e => {
@@ -704,8 +734,14 @@ function applySettings() {
   $('optCrop').checked = settings.cropOn;
   $('cropSliders').hidden = !settings.cropOn;
   $('optLine').value = settings.linePct; $('outLine').textContent = settings.linePct + '%';
-  $('optMove').value = settings.minMove; $('outMove').textContent = settings.minMove + ' m';
-  $('optAcc').value = settings.maxAccuracy; $('outAcc').textContent = settings.maxAccuracy + ' m';
+  $('optMode').value = settings.trackingMode;
+  $('optVehicle').value = settings.vehicle;
+  $('optDebug').checked = settings.debug;
+  const c = trackingConfig();
+  document.querySelectorAll('[data-track]').forEach(i => {
+    if (i.type === 'checkbox') i.checked = c[i.dataset.track];
+    else { i.value = c[i.dataset.track]; i.nextElementSibling.textContent = i.value + ' m'; }
+  });
   $('simSpeed').value = settings.simSpeed; $('simOut').textContent = settings.simSpeed + ' km/h';
   document.querySelectorAll('[data-crop]').forEach(i => { i.value = settings.crop[i.dataset.crop]; i.nextElementSibling.textContent = i.value + '%'; });
 }
@@ -715,9 +751,31 @@ function setting(id, event, change) {
 setting('optDark', 'change', t => { settings.dark = t.checked; });
 setting('optWake', 'change', t => { settings.wakeLock = t.checked; if (t.checked) requestWake(); else wake?.release(); showWake(); });
 setting('optLine', 'input', t => { settings.linePct = +t.value; relayout(); });
-setting('optMove', 'input', t => { settings.minMove = +t.value; if (gps.filter) gps.filter.minMove = +t.value; });
-setting('optAcc', 'input', t => { settings.maxAccuracy = +t.value; if (gps.filter) gps.filter.maxAccuracy = +t.value; });
-setting('simSpeed', 'input', t => { settings.simSpeed = +t.value; if (sim.playing) $('hSpeed').textContent = t.value; });
+setting('optMode', 'change', t => { settings.trackingMode = t.value; engine.setPreferredMode(t.value); showMode(); });
+setting('optDebug', 'change', t => { settings.debug = t.checked; showDebug(); });
+setting('optVehicle', 'change', t => {
+  settings.vehicle = t.value;
+  // A preset replaces your own slider values, but not the on/off choices.
+  if (t.value !== 'custom') for (const k of Object.keys(TRACKING_PRESETS.car)) delete settings.tracking[k];
+  engine.configure(trackingConfig());
+});
+document.querySelectorAll('[data-track]').forEach(i => i.addEventListener('input', () => {
+  const key = i.dataset.track, slider = i.type !== 'checkbox';
+  if (slider) {
+    // Moving a slider keeps the other preset values and turns the choice into "Custom".
+    const c = trackingConfig();
+    for (const k of Object.keys(TRACKING_PRESETS.car)) settings.tracking[k] = c[k];
+    settings.vehicle = 'custom';
+  }
+  settings.tracking[key] = slider ? +i.value : i.checked;
+  engine.configure(trackingConfig()); saveSettings(); applySettings();
+}));
+setting('simSpeed', 'input', t => { settings.simSpeed = +t.value; if (sim) sim.kmh = +t.value; });
+function showMode() {
+  $('modeInfo').textContent = !book ? '' : engine.mode === 'coord'
+    ? 'Matching your position with the coordinates of the notes' + (engine.track ? ' and the track.' : '.')
+    : 'Matching the trip distance' + (engine.hasCoords ? (engine.far ? ', because you are far from this route.' : '.') : ': this roadbook has no coordinates.');
+}
 setting('optCols', 'change', t => {
   settings.pdfCols = t.checked ? 2 : 1; relayout();
   if (book.marks.length < 2) setCalibrating(true);
@@ -729,8 +787,10 @@ document.querySelectorAll('[data-crop]').forEach(i => i.addEventListener('input'
 
 /* =============================== Start =============================== */
 
+ready = true;
 applySettings();
 setFollow(true);
+render();
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('No offline mode:', e));
 }

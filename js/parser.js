@@ -20,7 +20,8 @@
  *       wpType,                      short badge text such as "WPM", or ''
  *       tulip: {kind:'vector', turn, roadIn, roadOut, junctions, symbols}
  *            | {kind:'image', src} | null,
- *       noteImages[], blocks[], lat, lon } ] }
+ *       noteImages[], blocks[], lat, lon, trackIndex } ],
+ *     track: [{lat, lon}] or missing }
  * ===================================================================== */
 
 import { haversine, bearing } from './geo.js';
@@ -217,12 +218,12 @@ export function parseRdbkV1(doc) {
       noteImages: [],
       blocks: (n.blocks || []).map(b => ({ type: b.type, placement: b.placement || 'after', text: b.text || '',
                                            image: safeImage(b.image), audio: /^data:audio\//.test(b.audio || '') ? b.audio : null })),
-      lat: track[at].lat, lon: track[at].lon,
+      lat: track[at].lat, lon: track[at].lon, trackIndex: at,
     };
   });
   if (missing.size) warnings.push('Symbols missing from the file: ' + [...missing].join(', '));
   return { title: doc.meta?.title || '', author: doc.meta?.author || doc.meta?.organization || '',
-           format: '.rdbk standard v1', warnings, waypoints };
+           format: '.rdbk standard v1', warnings, waypoints, track };
 }
 
 function cumulative(track) {
@@ -280,7 +281,30 @@ function parseOpenRally(xml) {
   }
   if (!waypoints.length) throw new Error('OpenRally GPX without any <openrally:distance> waypoint.');
   const title = all.find(e => e.localName === 'name' && ['metadata', 'rte', 'trk'].includes(e.parentElement?.localName))?.textContent.trim();
-  return { title: title || '', author: '', format: 'OpenRally GPX', warnings, waypoints };
+  return { title: title || '', author: '', format: 'OpenRally GPX', warnings, waypoints,
+           track: matchTrack(all.filter(e => e.localName === 'trkpt').map(e => ({ lat: +e.getAttribute('lat'), lon: +e.getAttribute('lon') })), waypoints) };
+}
+
+/** Find each waypoint on the track, in order. Returns null if they do not fit. */
+function matchTrack(track, waypoints) {
+  if (track.length < 2 || !track.every(p => Number.isFinite(p.lat) && Number.isFinite(p.lon))) return null;
+  const cum = cumulative(track), scale = cum[cum.length - 1] / (waypoints[waypoints.length - 1].m || 1);
+  let from = 0;
+  const found = waypoints.map(w => {
+    // Look only near the expected distance: the route may cross itself.
+    const m = w.m * scale, slack = 200 + m * 0.05;
+    let best = -1, d = 100;
+    for (let i = from; i < track.length && cum[i] <= m + slack; i++) {
+      if (cum[i] < m - slack || w.lat === null || w.lon === null) continue;
+      const x = haversine(track[i], w);
+      if (x < d) { d = x; best = i; }
+    }
+    if (best >= 0) from = best;
+    return best;
+  });
+  if (found.includes(-1)) return null;
+  waypoints.forEach((w, i) => { w.trackIndex = found[i]; });
+  return track;
 }
 
 /* ================== 3. Best effort for other files =================== */
