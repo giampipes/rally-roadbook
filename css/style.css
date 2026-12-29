@@ -58,6 +58,10 @@ button:disabled { opacity: .35; }
 .gauge.trip b { font-size: 34px; letter-spacing: -.5px; }
 .gauge.menu { flex-direction: column; justify-content: center; align-items: center; gap: 5px; }
 .gauge.menu i { width: 26px; height: 4px; background: currentColor; }
+/* Status pill: what is moving the strip? */
+#pill { font-size: 11.5px; font-weight: 800; line-height: 1; padding: 3px 7px; border-radius: 9px; background: var(--fg); color: var(--bg); }
+#pill.good { background: var(--go); color: var(--on-go); } #pill.bad { background: var(--red); color: var(--on-red); }
+.gauge.menu:has(#pill:not([hidden])) { gap: 3px; } .gauge.menu:has(#pill:not([hidden])) i { height: 3px; }
 #gAcc.weak { background: var(--red); color: var(--on-red); }
 #gAcc.weak .lbl { color: inherit; }
 
@@ -224,3 +228,4 @@ kbd { border: 1px solid var(--rule); border-radius: 4px; padding: 0 6px; font: 6
   #controls { gap: 4px; padding-top: 4px; } .tools button { min-height: 42px; }
   #simBar { row-gap: 2px; } #simBar label { flex-direction: row; align-items: center; } #simBar button { min-height: 40px; }
 }
+@media (orientation: landscape) and (max-width: 740px), (max-width: 350px) { #pill { font-size: 10px; padding: 3px 5px; white-space: nowrap; } }

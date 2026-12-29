@@ -5,7 +5,9 @@
  *               +--> ingestFix --> GpsFilter --+
  *   simulator --+--> ingestDistance            +--> onEvent   (messages)
  *
- * Two ways to decide which waypoint is the active one:
+ * Three ways to decide which waypoint is the active one:
+ *   Mode   'gpx'    a GPX track was added: gpxEngine.js finds your place on
+ *                   it, which is translated into a roadbook distance.
  *   Mode A 'coord'  the waypoints have coordinates: match your position.
  *   Mode B 'trip'   PDFs and files without coordinates: match your trip km.
  *
@@ -42,6 +44,10 @@ export const TRACKING_CONFIG = {
 
   // --- Both modes ---
   autoResetPartial: true,    // restart the partial at each waypoint
+
+  // --- GPX track (its own thresholds are in gpxEngine.js) ---
+  syncLength: false,         // stretch the GPX so that its total equals the roadbook total...
+  syncMaxDifference: 0.1,    // ...unless they differ by more than this share (then they do not belong together)
   scrollLockSeconds: 5,      // auto-scroll resumes this long after you touched the strip
 
   // --- Off route ---
@@ -161,16 +167,19 @@ export class TrackingEngine {
     this.onChange = onChange; this.onEvent = onEvent;
     this.filter = new GpsFilter(this.config);
     this.smooth = new Smoother(this.config);
-    this.preferred = 'auto';               // 'auto' | 'coord' | 'trip'
+    this.preferred = 'auto';               // 'auto' | 'gpx' | 'coord' | 'trip'
     this.watchId = null;
     this.total = 0;                        // trip, metres
     this.partialBase = 0;                  // trip at the last partial reset
     this.ridden = 0;                       // metres ever measured, never corrected
+    this.gpx = null;                       // GpxEngine, if a track was added
+    this.trim = 0;                         // GPX mode: your +/- corrections...
+    this.shift = 0;                        // ...and jumps by Prev, Next, Reset or "set trip"
     this.setRoute({ points: [] });
   }
 
   /** Change thresholds while running, for example from a slider. */
-  configure(changes) { Object.assign(this.config, changes); this.onChange(); }
+  configure(changes) { Object.assign(this.config, changes); this.#buildGpxMap(); this.onChange(); }
 
   /* ------------------------------ Route ------------------------------ */
 
@@ -196,6 +205,7 @@ export class TrackingEngine {
       points.every(p => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90) &&
       points.some(p => haversine(points[0], p) > 5);                // some exporters write 0,0 everywhere
     this.beginSession();
+    this.#buildGpxMap();
     this.#indexFromTrip();
     this.lastTrigger = 'none yet';
     this.onChange();
@@ -211,15 +221,90 @@ export class TrackingEngine {
 
   setPreferredMode(mode) {
     const before = this.mode;
-    this.preferred = mode; this.far = false;
-    if (this.mode !== before) this.#indexFromTrip();
+    this.preferred = mode; this.far = this.gpxFar = false;
+    if (this.mode !== before) { this.shift = 0; this.#indexFromTrip(); }
     this.onChange();
   }
 
-  /** 'coord' (Mode A) or 'trip' (Mode B). */
+  /** 'gpx', 'coord' (Mode A) or 'trip' (Mode B). */
   get mode() {
+    if (this.#wantsGpx && !this.gpxFar) return 'gpx';
     if (!this.hasCoords || this.preferred === 'trip') return 'trip';
-    return this.preferred === 'auto' && this.far ? 'trip' : 'coord';
+    return this.preferred !== 'coord' && this.far ? 'trip' : 'coord';
+  }
+  get #wantsGpx() { return !!this.gpx && (this.preferred === 'auto' || this.preferred === 'gpx'); }
+
+  /* ------------------------------ GPX track --------------------------- */
+
+  /** Add, replace or (null) remove the GPX track. Trip and waypoint stay. */
+  setGpx(gpx) {
+    this.gpx = gpx;
+    this.trim = this.shift = 0; this.gpxFar = false;
+    this.#buildGpxMap();
+    this.#indexFromTrip();
+    this.lastTrigger = gpx ? 'GPX track added' : 'GPX track removed';
+    this.onChange();
+  }
+
+  /**
+   * Translation GPX metres -> roadbook metres. If the notes have coordinates,
+   * each is pinned to its place on the track, which absorbs any difference in
+   * length or start. Otherwise 1:1, or stretched with "Sync Length".
+   */
+  #buildGpxMap() {
+    this.pins = null; this.pinned = false;
+    if (!this.gpx) return;
+    if (this.hasCoords) this.pins = this.gpx.pinWaypoints(this.points);
+    this.pinned = !!this.pins;
+    const scale = this.canSyncLength && this.config.syncLength ? this.roadLength / this.gpx.length : 1;
+    this.pins ??= [{ gpx: 0, road: 0 }, { gpx: this.gpx.length, road: this.gpx.length * scale }];
+    this.#followGpx();
+  }
+  get roadLength() { return this.points.length ? this.points[this.points.length - 1].m : 0; }
+  /** Relative difference in length, for example 0.015 = the GPX is 1.5% longer. */
+  get lengthDifference() { return this.gpx && this.roadLength ? this.gpx.length / this.roadLength - 1 : null; }
+  get canSyncLength() { return !this.pinned && this.lengthDifference !== null && Math.abs(this.lengthDifference) <= this.config.syncMaxDifference; }
+
+  /** Between two pins linear, outside them metre for metre. */
+  #translate(m, from, to) {
+    const p = this.pins, last = p[p.length - 1];
+    if (m <= p[0][from]) return p[0][to] + m - p[0][from];
+    if (m >= last[from]) return last[to] + m - last[from];
+    let i = 0;
+    while (m > p[i + 1][from]) i++;
+    return p[i][to] + (p[i + 1][to] - p[i][to]) * (m - p[i][from]) / (p[i + 1][from] - p[i][from]);
+  }
+  /** Where on the GPX the current trip should be (start of the simulator). */
+  get gpxPosition() { return Math.max(0, Math.min(this.gpx.length, this.#translate(this.total - this.trim - this.shift, 'road', 'gpx'))); }
+
+  /** The heart of GPX mode: trip = matchedKm (translated) + trim. */
+  #followGpx() {
+    if (this.mode !== 'gpx' || this.gpx.matched === null || !this.gpx.locked) return;
+    const total = Math.max(0, this.#translate(this.gpx.matched, 'gpx', 'road') + this.trim + this.shift);
+    const back = this.anchorIndex >= 0 && total < this.points[this.anchorIndex].m - this.config.exitMeters;
+    this.total = total;
+    if (back) {                                              // you turned round: the roadbook goes back too
+      const undo = this.beforeSnap;
+      this.#indexFromTrip();
+      this.beforeSnap = undo;
+      if (this.config.autoResetPartial) this.partialBase = this.anchorIndex >= 0 ? this.points[this.anchorIndex].m : 0;
+    } else this.#matchTrip();
+  }
+
+  #trackGpx(fix, r) {
+    if (r.status === 'still' || r.status === 'jitter') return;
+    this.gpx.locate(fix, { course: this.course, speed: this.rawSpeed, ridden: r.added, gap: r.gap, hint: this.gpxPosition });
+    // Automatic mode: a track at the other end of the country is no help.
+    const far = this.preferred === 'auto' && !this.gpx.confirmed && this.gpx.cross > this.config.farFromRouteMeters;
+    if (far !== this.gpxFar) {
+      this.gpxFar = far; this.shift = 0;
+      this.#clearOffRoute();
+      this.onEvent({ type: 'mode', mode: this.mode, meters: this.gpx.cross });
+    }
+    if (far) return;
+    this.#followGpx();
+    this.offCount = this.gpx.offTrack ? this.offCount + 1 : 0;
+    this.offRoute = this.offCount >= 2 ? { kind: this.gpx.matched === null ? 'gpx-start' : 'gpx', meters: this.gpx.cross } : null;
   }
 
   /* ------------------------------- GPS -------------------------------- */
@@ -249,7 +334,8 @@ export class TrackingEngine {
   beginSession() {
     this.filter.reset(); this.smooth.reset();
     this.pos = null;                       // last counted position
-    this.far = false;                      // auto mode gave up on coordinates
+    this.far = this.gpxFar = false;        // auto mode gave up on coordinates / on the GPX
+    this.gpx?.unlock();
     this.accuracy = null; this.signal = null; this.course = null; this.rawSpeed = 0;
     this.updatedAt = 0;
     this.#clearOffRoute();
@@ -271,15 +357,20 @@ export class TrackingEngine {
     this.updatedAt = performance.now();
 
     const from = r.status === 'reanchor' || !this.pos ? fix : this.pos;
-    this.total += r.added; this.sinceAnchor += r.added; this.ridden += r.added;
+    this.ridden += r.added;
     if (r.status !== 'still' && r.status !== 'jitter') this.pos = fix;
+    if (this.#wantsGpx) {
+      this.#trackGpx(fix, r);
+      if (this.mode === 'gpx') return this.onChange();     // the trip comes from the track, not from adding up
+    }
+    this.total += r.added; this.sinceAnchor += r.added;
     if (r.gap) this.onEvent({ type: 'gap', meters: r.added });
 
     // Trip 0.00 normally means "at the start", but maybe you still ride there.
     if (r.status === 'first' && this.hasCoords && this.active === 0 && this.phase === REACHED &&
         haversine(fix, this.points[0]) > this.config.captureRadius * 2) { this.phase = APPROACH; this.anchorIndex = -1; }
 
-    if (this.hasCoords && this.preferred === 'auto') this.#checkFar(fix);
+    if (this.hasCoords && this.preferred !== 'coord' && this.preferred !== 'trip') this.#checkFar(fix);
     if (this.mode === 'coord') {
       const moving = r.status === 'moving';
       this.#matchCoordinates(r.gap ? fix : from, fix, r.added, moving);
@@ -396,7 +487,8 @@ export class TrackingEngine {
     while (pts.length && this.phase !== FINISHED) {
       const a = this.active, m = pts[a].m;
       if (this.phase === APPROACH) {
-        if (this.total < m) break;
+        // Half a metre: rounding must not hide the last note at the end of a GPX.
+        if (this.total < m - (this.mode === 'gpx' ? 0.5 : 0)) break;
         this.anchorIndex = a; this.sinceAnchor = this.total - m; this.adjusted = false;
         if (this.config.autoResetPartial) this.partialBase = m;
         this.#reach(a, null, `Trip crossed ${kmText(m)} km`);
@@ -489,6 +581,7 @@ export class TrackingEngine {
   /** "I am at waypoint i now." */
   snapTo(i, reason = `Manual sync to ${i + 1}`) {
     if (!this.points[i]) return false;
+    this.#anchorGpx(this.points[i].m - this.total);
     this.total = this.partialBase = this.points[i].m;
     this.#indexFromTrip();
     this.active = this.anchorIndex = i; this.phase = REACHED; this.sinceAnchor = 0;   // several notes may share a distance
@@ -498,13 +591,16 @@ export class TrackingEngine {
   }
 
   /** Next (+1) / previous (-1) waypoint. Quick repeats walk through the list. */
-  step(dir) {
+  step(dir, { teleport = false } = {}) {
     const now = Date.now();
     let i;
     if (this.stepped && now - this.stepped.time < 2500) i = this.stepped.i + dir;
     else if (dir > 0) i = this.phase === APPROACH ? this.active : this.active + 1;
     else i = this.phase === FINISHED ? this.active : this.active - 1;
+    const { shift } = this;
     if (!this.snapTo(i)) return false;
+    // The simulator rides to that note instead of shifting the roadbook.
+    if (teleport) { this.shift = shift; this.gpx?.forget(); }
     this.stepped = { i, time: now };
     return true;
   }
@@ -512,16 +608,29 @@ export class TrackingEngine {
   /** Trip buttons and "set trip": the waypoint follows the new distance. */
   setTotal(m) {
     const before = this.anchorIndex, change = Math.max(0, m) - this.total;
-    this.total += change;
+    this.total += change; this.#anchorGpx(change);
     this.#indexFromTrip();
     this.adjusted = true;                                  // do not undo your correction at once
     if (this.config.autoResetPartial && this.anchorIndex >= 0 && this.anchorIndex !== before) this.partialBase = this.points[this.anchorIndex].m;
     this.lastTrigger = `Trip set to ${kmText(this.total)} km`;
     this.onChange();
   }
-  adjust(meters) { this.setTotal(this.total + meters); }
+  /** The +/- buttons. In GPX mode this is the trim, kept when you snap. */
+  adjust(meters) {
+    const { shift, total } = this;
+    this.setTotal(total + meters);
+    if (this.mode === 'gpx' && this.gpx.cross !== null) { this.trim += this.total - total; this.shift = shift; }
+  }
+  /** A jump only shifts the roadbook against the track while you are on it.
+   *  Browsing at home, or off the track, must not spoil the next match. */
+  #anchorGpx(meters) { if (this.mode === 'gpx' && this.gpx.locked) this.shift += meters; }
+  clearTrim() { this.trim = this.shift = 0; this.#followGpx(); this.onChange(); }
   resetPartial() { this.partialBase = this.total; this.onChange(); }
-  resetTrip() {
+  /** @param toStart  simulator: go back to the start of the track as well */
+  resetTrip({ toStart = false } = {}) {
+    // Standing on the track, "this is 0.00" is a shift. Otherwise start afresh.
+    if (this.mode === 'gpx' && this.gpx.locked && !toStart) this.shift -= this.total;
+    else { this.shift = 0; this.gpx?.forget(); }
     this.total = this.partialBase = 0; this.stepped = null;
     this.filter.reset(); this.pos = null;
     this.#indexFromTrip();
@@ -538,10 +647,12 @@ export class TrackingEngine {
    *       or {ok: false, reason: 'no-coords' | 'no-fix' | 'far', meters?}
    */
   snapToClosestWaypoint() {
-    if (!this.hasCoords) return { ok: false, reason: 'no-coords' };
+    if (!this.hasCoords && !this.gpx) return { ok: false, reason: 'no-coords' };
     const pos = this.filter.last, c = this.config;
     // With the real GPS, an old position is as bad as none.
     if (!pos || (this.running && Date.now() - this.lastGoodAt > c.maxFixAgeSeconds * 1000)) return { ok: false, reason: 'no-fix' };
+
+    if (this.gpx && (this.#wantsGpx || !this.hasCoords)) return this.#snapOnGpx(pos);
 
     const i = this.#closestWaypoint(pos), p = this.points[i], d = haversine(pos, p);
     if (d > c.farFromRouteMeters) return { ok: false, reason: 'far', meters: d };
@@ -563,6 +674,29 @@ export class TrackingEngine {
     return { ok: true, index: i, meters: d };
   }
 
+  /**
+   * With a GPX track the exact place is known, not only the closest note:
+   * search the whole track, drop earlier jumps, keep the trim.
+   */
+  #snapOnGpx(pos) {
+    const undo = { state: this.snapshot(), ridden: this.ridden };
+    const hit = this.gpx.relock(pos, { course: this.course, speed: this.rawSpeed });
+    if (hit.d > this.config.farFromRouteMeters) {
+      this.gpx.resumeAt(undo.state.gpxMatched, false);
+      return { ok: false, reason: 'far', meters: hit.d };
+    }
+    this.shift = 0;
+    this.total = Math.max(0, this.#translate(hit.m, 'gpx', 'road') + this.trim);
+    this.#indexFromTrip();
+    this.partialBase = this.config.autoResetPartial && this.anchorIndex >= 0 ? this.points[this.anchorIndex].m : this.total;
+    let i = -1;
+    this.points.forEach((p, k) => { if (i < 0 || Math.abs(p.m - this.total) < Math.abs(this.points[i].m - this.total)) i = k; });
+    this.lastTrigger = `Snapped to GPX km ${kmText(hit.m)} (${Math.round(hit.d)} m beside it)`;
+    this.beforeSnap = undo;
+    this.onChange();
+    return { ok: true, gpx: true, index: i, meters: i < 0 ? null : Math.abs(this.points[i].m - this.total), beside: hit.d };
+  }
+
   /** Take the last snap back. What was ridden since then is kept. */
   undoSnap() {
     const u = this.beforeSnap;
@@ -570,7 +704,8 @@ export class TrackingEngine {
     const since = this.ridden - u.ridden;
     this.restore(u.state);                                 // also clears beforeSnap
     this.total += since; this.sinceAnchor += since;
-    if (this.mode === 'trip') this.#matchTrip();
+    this.gpx?.resumeAt(u.state.gpxMatched === null ? null : u.state.gpxMatched + since, true);
+    if (this.mode !== 'coord') this.#matchTrip();
     this.lastTrigger = 'Snap undone';
     this.onChange();
     return true;
@@ -607,6 +742,14 @@ export class TrackingEngine {
 
   /* --------------------------- For the screen -------------------------- */
 
+  /** For the status pill: which source moves the strip, and is it working? */
+  get source() {
+    if (this.mode === 'coord') return { label: 'Coord Match', state: this.offRoute ? 'bad' : 'ok' };
+    if (this.mode === 'trip') return { label: 'Tripmeter', state: 'ok' };
+    if (this.gpx.locked) return { label: 'GPX Locked', state: 'good' };
+    return this.gpx.offTrack ? { label: 'Off Track', state: 'bad' } : { label: 'GPX Ready', state: 'ok' };
+  }
+
   get partial() { return Math.max(0, this.total - this.partialBase); }
 
   /**
@@ -615,15 +758,17 @@ export class TrackingEngine {
    */
   position(now = null) {
     let m = this.total + this.offset;
-    if (now !== null && this.rawSpeed > 0) m += this.rawSpeed * Math.min(1.5, Math.max(0, now - this.updatedAt) / 1000);
+    if (now !== null && this.rawSpeed > 0 && !this.holding) m += this.rawSpeed * Math.min(1.5, Math.max(0, now - this.updatedAt) / 1000);
     if (this.mode !== 'coord' || !this.points.length) return m;
     // Mode A: the strip never runs ahead of the waypoint you still have to reach.
     const a = this.active;
     if (this.phase !== APPROACH) return this.phase === REACHED ? this.points[a].m : Math.max(m, this.points[a].m);
     return Math.max(a ? this.points[a - 1].m : 0, Math.min(this.points[a].m, m));
   }
+  /** GPX mode, off the track: the strip waits where you left it. */
+  get holding() { return this.mode === 'gpx' && !this.gpx.locked; }
   /** True while the strip should glide between two fixes. */
-  isGliding(now) { return this.rawSpeed > 0 && now - this.updatedAt < 1500; }
+  isGliding(now) { return this.rawSpeed > 0 && !this.holding && now - this.updatedAt < 1500; }
 
   /** Metres to the active waypoint: straight line in Mode A, by trip in Mode B. */
   get distanceToActive() {
@@ -634,12 +779,14 @@ export class TrackingEngine {
   }
 
   snapshot() {
-    const { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming } = this;
-    return { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming };
+    const { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming, trim, shift } = this;
+    return { gpxMatched: this.gpx?.matched ?? null, trim, shift, total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming };
   }
   restore(s) {
     if (!s || !Number.isFinite(s.total)) return;
     this.total = s.total; this.partialBase = s.partialBase ?? 0;
+    this.trim = s.trim || 0; this.shift = s.shift || 0;
+    this.gpx?.resumeAt(s.gpxMatched ?? null, false);
     this.#indexFromTrip();
     // Trust the saved waypoint only if it belongs to this roadbook.
     if (this.points[s.active] && s.anchorIndex < this.points.length && s.phase) {

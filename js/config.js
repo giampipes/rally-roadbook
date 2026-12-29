@@ -16,9 +16,10 @@ export const DEFAULT_SETTINGS = {
   dark: false,
   wakeLock: true,
   linePct: 35,          // reading line position, % from the top of the strip
-  trackingMode: 'auto', // 'auto', 'coord' (match coordinates) or 'trip' (tripmeter)
+  trackingMode: 'auto', // 'auto', 'gpx', 'coord' (match coordinates) or 'trip' (tripmeter)
   vehicle: 'default',   // a name from TRACKING_PRESETS in trackingEngine.js, or 'custom'
   tracking: {},         // your changes to TRACKING_CONFIG in trackingEngine.js
+  gpx: {},              // your changes to GPX_CONFIG in gpxEngine.js
   debug: false,         // debug overlay always on (it is always shown in sim mode)
   simSpeed: 50,         // km/h
   pdfCols: 1,           // 1 or 2 roadbook columns per PDF page

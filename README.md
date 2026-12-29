@@ -37,6 +37,7 @@ that is not https. To test GPS on the phone before publishing:
 
 1. **Try the demo roadbook** > menu > **Sim mode** > **Play**. Move the slider.
 2. Menu > **Open file** > `samples/demo.rdbk`, then `samples/demo-roadbook.pdf`. In the PDF, press **Auto-detect**, then **Done**.
+   To try the GPX pairing, choose the PDF and `samples/demo.gpx` together.
 3. Outside: **Start GPS**, wait for about ±5 m, stand at the start, **Reset trip**, go.
 
 ## Using it
@@ -61,6 +62,27 @@ The remote must act as a *keyboard*: volume and media buttons are not passed on 
 
 The active note has a red bar while you approach it and turns green while you are at it.
 
+The pill under the menu button shows what moves the strip: **GPX Locked** (or *GPX Ready* before the first position, *Off Track*
+beside the track), **Coord Match** or **Tripmeter**. In automatic mode the first one that is possible is used, in this order.
+
+### With a GPX track
+
+Choose the roadbook and its `.gpx` together in **Open file**, or add the track later with Menu > **Add GPX**. It works with PDFs too:
+your position is projected onto the track, and the distance along it moves the strip, so nothing adds up to an error.
+
+- **Matching** looks 0.5 km back and 2 km ahead of the last place, and prefers legs in your riding direction: crossings and returning
+  legs do not take over. The whole track is searched at the first position, when you tap **Snap**, and after 500 m off the track.
+- **Off Track (XX m)** appears beyond 50 m (slider in the menu). The strip waits where it was and continues when you are back.
+- **±** is a trim that is added to the distance along the track. It stays, also after **Snap**; *Clear trim* in the menu removes it.
+- **Prev**, **Next**, **Reset** and tapping the trip shift the roadbook against the track until you tap **Snap**.
+- **Snap** goes to your exact place on the track, not to the distance of the closest note, because the place is known.
+- **Sync Length** stretches the track to the total of the roadbook, for differences up to 10%. For a PDF, the last marker must be at
+  the finish. It is not needed when the notes have coordinates: they are pinned to the track one by one.
+
+The thresholds are at the top of `js/gpxEngine.js` (`offTrackThresholdMeters`, `searchWindowBehindKm`, `searchWindowAheadKm`...).
+
+### Without a GPX track
+
 | | Coordinates (Mode A) | Tripmeter (Mode B) |
 |---|---|---|
 | Used for | `.rdbk` and OpenRally files with coordinates | PDFs, files without coordinates, or a route more than 5 km away |
@@ -71,7 +93,7 @@ The active note has a red bar while you approach it and turns green while you ar
 
 Menu > *Tracking* > *Follow by* overrides the automatic choice. A trip corrected with the ± buttons is left alone at the next note.
 
-**Sim mode** sends made-up GPS positions (Mode A) or distances (Mode B) through the same engine. **Detour** leaves the route,
+**Sim mode** sends made-up GPS positions (along the GPX track, or Mode A) or distances (Mode B) through the same engine. **Detour** leaves the route,
 to try the warning. The overlay shows the mode, the distance to the next note, the GPS quality and the last trigger; *Debug
 overlay* in the menu keeps it on during real rides.
 
@@ -110,6 +132,7 @@ scroll is therefore **only roughly right in between**. Every extra marker makes 
 - **`.rdbk`** version 1, as published at <https://rdbk.app/standard/>: a ZIP with `roadbook.json`. The file contains no distances.
   They are computed from its GPS track, as the standard prescribes.
 - **OpenRally GPX** (Rally Navigator and others), also when zipped.
+- **GPX track** to go with any of them (`<trkpt>`, or `<rtept>` if there is no track). Chosen together with another roadbook, an OpenRally GPX counts as the track.
 - **Other JSON/XML variants**: fields are matched by name. The app warns you when it does this.
 - If nothing matches, the **file inspector** opens and shows the structure. Add your file's names to `ALIASES` at the top of
   `js/parser.js`, or add a parser in `parseDocument()`.
@@ -131,6 +154,7 @@ voice notes (they have a button), and photos bundled separately in the archive.
     css/style.css       layout, light and dark colours
     js/config.js        defaults, key mapping, CDN addresses
     js/app.js           interface, tripmeter, auto-scroll, simulator, calibration
+    js/gpxEngine.js     GPX parser, place on the track, distance beside it
     js/trackingEngine.js  thresholds, GPS filter, waypoint state machine, trip, off-route recovery
     js/simulator.js     fake GPS for sim mode
     js/geo.js           Haversine distance and other geometry

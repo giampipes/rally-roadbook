@@ -28,7 +28,7 @@
       <span class="lbl">Trip km</span><b id="hTotal">0.00</b></button>
     <button class="gauge" id="btnPartial" aria-label="Partial distance, tap to zero">
       <span class="lbl">Partial</span><b id="hPartial">0.00</b></button>
-    <button class="gauge menu" id="btnMenu" aria-label="Menu"><i></i><i></i><i></i></button>
+    <button class="gauge menu" id="btnMenu" aria-label="Menu"><i></i><i></i><i></i><span id="pill" hidden></span></button>
     <div class="gauge"><span class="lbl">km/h</span><b id="hSpeed">--</b></div>
     <div class="gauge"><span class="lbl">CAP</span><b id="hCap">--</b></div>
     <div class="gauge" id="gAcc"><span class="lbl" id="hGps">GPS off</span><b id="hAcc">--</b></div>
@@ -45,7 +45,7 @@
     <div id="lineTag"></div>
     <section id="welcome" hidden>
       <h1>Rally Roadbook Trainer</h1>
-      <p>Open a roadbook, start the GPS, and the strip follows your distance.</p>
+      <p>Open a roadbook, start the GPS, and the strip follows you. You can pick a matching GPX track together with it.</p>
       <button class="big primary" data-act="open">Open PDF or .rdbk</button>
       <button class="big" data-act="demo">Try the demo roadbook</button>
       <p class="small">Train off public roads or let a passenger hold the phone. Traffic comes first.</p>
@@ -107,6 +107,21 @@
       <button data-act="inspect" id="btnInspect">Inspect file</button>
     </div>
 
+    <fieldset id="gpxOptions">
+      <legend>GPX track</legend>
+      <p id="gpxInfo" class="small"></p>
+      <div class="grid2">
+        <button data-act="addGpx" id="btnGpxAdd">Add GPX</button>
+        <button data-act="removeGpx" id="btnGpxRemove">Remove GPX</button>
+      </div>
+      <div id="gpxTools">
+        <label class="row">Sync Length <input type="checkbox" data-track="syncLength" id="optSync"></label>
+        <p id="syncInfo" class="small"></p>
+        <label class="row">Off track beyond <input type="range" id="optOffTrack" min="20" max="200" step="10"><output id="outOffTrack"></output></label>
+        <div class="row"><span id="trimInfo"></span><button id="btnTrim">Clear trim</button></div>
+      </div>
+    </fieldset>
+
     <fieldset id="pdfOptions">
       <legend>PDF strip</legend>
       <button class="wide" data-act="calibrate">Calibrate distances</button>
@@ -132,6 +147,7 @@
       <legend>Tracking</legend>
       <label class="row">Follow by <select id="optMode">
         <option value="auto">Automatic</option>
+        <option value="gpx">GPX track</option>
         <option value="coord">Coordinates</option>
         <option value="trip">Tripmeter</option></select></label>
       <p id="modeInfo" class="small"></p>
@@ -191,7 +207,8 @@
   </dialog>
 
   <!-- No "accept" filter: iOS greys out unknown extensions such as .rdbk -->
-  <input type="file" id="file" hidden>
+  <input type="file" id="file" multiple hidden>
+  <input type="file" id="fileGpx" hidden>
   <noscript>This app needs JavaScript.</noscript>
 </body>
 </html>

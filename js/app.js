@@ -7,6 +7,7 @@
 import { CDN, DEFAULT_SETTINGS, KEYMAP } from './config.js';
 import { interpolate } from './geo.js';
 import { TrackingEngine, TRACKING_CONFIG, TRACKING_PRESETS, APPROACH, REACHED, FINISHED } from './trackingEngine.js';
+import { GpxEngine, GPX_CONFIG, parseGpx } from './gpxEngine.js';
 import { RouteSimulator } from './simulator.js';
 import { parseRoadbook, sniff } from './parser.js';
 import { drawTulip } from './tulip.js';
@@ -22,6 +23,7 @@ const km = m => (m / 1000).toFixed(2);
 const settings = { ...DEFAULT_SETTINGS, ...store.load('settings', {}) };
 settings.crop = { ...DEFAULT_SETTINGS.crop, ...settings.crop };
 settings.tracking = { ...settings.tracking };
+settings.gpx = { ...settings.gpx };
 
 let book = null;                        // {type:'wp'|'pdf', name, key, points:[{m,y}], ...}
 let follow = true;                      // strip follows your position
@@ -29,6 +31,9 @@ let calibrating = false;
 let sim = null;                         // RouteSimulator while sim mode is on
 let simStash = null;                    // your real trip, restored after sim mode
 let gpsOn = false;
+let gpxFile = null;                     // {name, text} of the GPX track in use
+let pendingGpx = null;                  // chosen together with a file that ended in the inspector
+let saved = null;                       // what is stored for the next start: {name, buffer, force} or {demo}, plus gpx
 let lastReport = null, lastFile = null;
 
 const scroller = $('scroller'), strip = $('strip');
@@ -112,7 +117,8 @@ async function openBuffer(name, buffer, opts = {}) {
       if (model.warnings.length) toast(model.warnings.join(' '), { ms: 8000 });
     }
     lastFile = { name, buffer, force: !!opts.force };
-    if (!opts.restore) store.saveFile(lastFile);
+    remember(opts.demo ? { demo: true } : lastFile);
+    return true;
   } catch (e) {
     if (token !== openToken) return;
     console.error(e);
@@ -122,8 +128,62 @@ async function openBuffer(name, buffer, opts = {}) {
 }
 
 async function openDemo(opts = {}) {
+  if (!opts.restore) gpxFile = null;
   await openBuffer('Demo roadbook.rdbk', new TextEncoder().encode(JSON.stringify(demoRoadbook())).buffer, { ...opts, restore: true, demo: true, fresh: !opts.restore });
-  if (!opts.restore) store.saveFile({ demo: true });
+}
+
+/** Keep roadbook and GPX together for the next start. */
+function remember(file) { saved = { ...file, gpx: gpxFile }; store.saveFile(saved); }
+
+/**
+ * Files from the picker: a roadbook, a GPX track, or both at once.
+ * A GPX counts as a track, except an OpenRally file chosen on its own:
+ * that one is a roadbook in GPX form.
+ */
+async function openFiles(files, { track = false } = {}) {
+  const list = await Promise.all([...files].map(async f => ({ name: f.name, buffer: await f.arrayBuffer() })));
+  for (const f of list) {
+    f.text = sniff(f.buffer) === 'xml' ? new TextDecoder().decode(f.buffer) : '';
+    f.isGpx = /<gpx[\s>]/i.test(f.text);
+    f.isBook = !track && (!f.isGpx || /openrally:distance|<distance[^>]*openrally/i.test(f.text));
+  }
+  const bookFile = list.find(f => f.isBook && !f.isGpx) || list.find(f => f.isBook);
+  const gpx = list.find(f => f !== bookFile && f.isGpx);
+  if (track && !gpx) return toast('This is not a GPX file.', { bad: true });
+  if (bookFile) {
+    const before = gpxFile;
+    if (book) gpxFile = null;             // the old track belongs to the old roadbook; one opened first is kept
+    if (!await openBuffer(bookFile.name, bookFile.buffer)) { gpxFile = before; pendingGpx = gpx ? { name: gpx.name, text: gpx.text } : null; return; }
+  }
+  if (gpx) attachGpx({ name: gpx.name, text: gpx.text });
+  const unused = list.filter(f => f !== bookFile && f !== gpx).map(f => f.name);
+  if (unused.length) toast(`Not used: ${unused.join(', ')}. Choose one roadbook and one GPX track.`, { ms: 6000 });
+}
+
+/** Use a GPX track with the open roadbook, or keep it for the next one. */
+function attachGpx(file, { quiet = false } = {}) {
+  let parsed, gpx;
+  try { parsed = parseGpx(file.text); gpx = new GpxEngine(parsed.points, settings.gpx); }
+  catch (e) { return toast(`${file.name}: ${e.message}`, { bad: true, ms: 7000 }); }
+  if (sim) exitSim(true);
+  gpxFile = file;
+  engine.setGpx(gpx);
+  if (!book) return toast('GPX track loaded. Now open the roadbook that belongs to it.', { ms: 6000 });
+  if (quiet) return;
+  remember(saved); saveTrip();
+  const diff = engine.lengthDifference, off = diff !== null && Math.abs(diff) > engine.config.syncMaxDifference;
+  toast([`GPX track: ${km(gpx.length)} km, ${gpx.points.length} points.`, ...parsed.warnings,
+    engine.pinned ? 'The notes were found on the track.'
+      : off ? `The roadbook has ${km(engine.roadLength)} km. Do these files belong together?`
+      : diff !== null && Math.abs(diff) >= 0.003 && !engine.config.syncLength ? `The roadbook has ${km(engine.roadLength)} km: consider Sync Length in the menu.` : '',
+  ].join(' '), { ms: 7000, bad: off && !engine.pinned });
+}
+function removeGpx() {
+  if (sim) exitSim(true);
+  gpxFile = null;
+  engine.setGpx(null);
+  if (book) { remember(saved); saveTrip(); }
+  closeDialogs(); toast('GPX track removed.');
 }
 
 function showBook(next, opts) {
@@ -137,9 +197,11 @@ function showBook(next, opts) {
   $('welcome').hidden = true; $('line').hidden = false;
   hideToast(); closeDialogs();
   if (book.type === 'wp') renderWaypoints(book.model);
+  engine.setGpx(null);                    // never mix the old track with the new roadbook
   if (book.type === 'wp') engine.setRoute({ points: book.model.waypoints, track: book.model.track });
   setFollow(true);
   relayout(true);                         // for a PDF this also hands its markers to the engine
+  if (gpxFile) attachGpx(gpxFile, { quiet: true });
   if (opts.restore && !opts.fresh) engine.restore(store.load('trip'));
   else engine.resetTrip();
   opening = false;
@@ -343,7 +405,9 @@ function render() {
   }
   $('stage').classList.toggle('at-note', !!book && engine.points.length > 0 && phase === REACHED && follow);
   if (!engine.beforeSnap) hideUndo();                    // another correction was made meanwhile
-  $('btnSnap').classList.toggle('idle', !book || !engine.hasCoords || !engine.filter.last);
+  $('btnSnap').classList.toggle('idle', !book || !(engine.hasCoords || engine.gpx) || !engine.filter.last);
+  $('pill').hidden = !book;
+  $('pill').textContent = engine.source.label; $('pill').className = engine.source.state;
   showLineTag(); showOffRoute(); showDebug();
   if (Date.now() - savedAt > 2000) saveTrip();
   kick();
@@ -378,17 +442,22 @@ function showOffRoute() {
   const o = engine.offRoute, box = $('offRoute');
   box.hidden = !o || calibrating;
   if (!o) return;
-  $('offText').textContent = o.kind === 'start' ? `First note is ${meters(o.meters)} away`
+  $('offText').textContent = o.kind === 'gpx' ? `Off Track (${meters(o.meters)})`
+    : o.kind === 'gpx-start' ? `The GPX track is ${meters(o.meters)} away`
+    : o.kind === 'start' ? `First note is ${meters(o.meters)} away`
     : o.kind === 'missed' ? `Drift detected: note ${engine.active + 1} is overdue by ${meters(o.meters)}`
     : `Off route by ${meters(o.meters)}`;
 }
+
+const trimText = () => `${engine.trim + engine.shift < 0 ? '\u2212' : '+'}${km(Math.abs(engine.trim + engine.shift))}`;
 
 function showDebug() {
   const on = (sim || settings.debug) && book && !calibrating, d = engine.distanceToActive, s = engine.smooth;
   $('debug').hidden = !on;
   if (!on) return;
   $('debug').textContent = [
-    `Mode   ${engine.mode === 'coord' ? 'Coord Match' : 'Tripmeter'}${engine.far ? ' (route too far)' : ''}`,
+    `Mode   ${engine.source.label}${engine.far || engine.gpxFar ? ' (route too far)' : ''}`,
+    ...(engine.mode === 'gpx' ? [`Track  ${engine.gpx.matched === null ? '--' : engine.gpx.matchedKm.toFixed(3) + ' km'}  beside ${engine.gpx.cross === null ? '--' : Math.round(engine.gpx.cross) + ' m'}  trim ${trimText()}`] : []),
     `Next   ${engine.points.length ? `#${engine.active + 1} ${d === null ? '--' : Math.round(d) + ' m'} ${engine.phase}` : 'no waypoints'}`,
     `GPS    ${engine.accuracy === null ? '--' : '±' + Math.round(engine.accuracy) + ' m'} ${engine.signal ?? ''}`,
     `Speed  ${s.speed === null ? '--' : (s.speed * 3.6).toFixed(1)} km/h  CAP ${s.heading === null ? '--' : Math.round(s.heading) % 360 + '°'}`,
@@ -398,7 +467,8 @@ function showDebug() {
 
 function onEngineEvent(e) {
   if (e.type === 'mode') {
-    toast(e.mode === 'trip' ? `This route is ${meters(e.meters)} away: following the tripmeter instead of coordinates.` : 'Route found: following its coordinates.', { ms: 6000 });
+    toast(e.mode === 'trip' ? `This route is ${meters(e.meters)} away: following the tripmeter instead.`
+      : e.mode === 'gpx' ? 'Following the GPX track.' : 'Following the coordinates of the notes.', { ms: 6000 });
   } else if (e.type === 'gap') {
     toast(`GPS was interrupted: ${km(e.meters)} km added in a straight line. Check your trip.`, { ms: 6000 });
   } else if (e.type === 'finish') toast('End of the roadbook.');
@@ -416,12 +486,12 @@ const adjust = m => { engine.adjust(m); saveTrip(); };
 /** Next (+1) / previous (-1) note or PDF marker. */
 function snap(dir) {
   if (!engine.points.length) return toast(book ? 'Calibrate the PDF first.' : 'Open a roadbook first.');
-  if (!engine.step(dir)) return toast(dir > 0 ? 'Last note reached.' : 'First note reached.');
+  if (!engine.step(dir, { teleport: !!sim })) return toast(dir > 0 ? 'Last note reached.' : 'First note reached.');
   sim?.relocate();
   setFollow(true); saveTrip();
 }
 function resetTrip() {
-  engine.resetTrip();
+  engine.resetTrip({ toStart: !!sim });
   sim?.relocate();
   setFollow(true); saveTrip();
 }
@@ -433,13 +503,13 @@ function snapToClosest() {
   const r = engine.snapToClosestWaypoint();
   if (!r.ok) {
     return toast({
-      'no-coords': `This ${book.type === 'pdf' ? 'PDF' : 'roadbook'} has no coordinates, so your position cannot be matched to a note. Use the \u2212 and + buttons to correct the trip.`,
+      'no-coords': `This ${book.type === 'pdf' ? 'PDF' : 'roadbook'} has no coordinates, so your position cannot be matched to a note. Add its GPX track, or use the \u2212 and + buttons.`,
       'no-fix': sim ? 'The simulation has no position while it follows the tripmeter.' : gpsOn ? 'No good GPS position yet. Try again in a moment.' : 'No GPS position yet. Press Start GPS first.',
-      'far': `The closest note is ${meters(r.meters ?? 0)} away. That is too far to snap to.`,
+      'far': `The ${engine.gpx ? 'GPX track' : 'closest note'} is ${meters(r.meters ?? 0)} away. That is too far to snap to.`,
     }[r.reason], { ms: 5000 });
   }
   setFollow(true); saveTrip(); hideToast();
-  $('undoText').textContent = `Snapped to note ${r.index + 1} (${meters(r.meters)} away)`;
+  $('undoText').textContent = r.gpx && r.index < 0 ? `Snapped to km ${km(engine.total)}` : `Snapped to note ${r.index + 1} (${meters(r.meters)} away)`;
   $('undoBar').hidden = false;
   clearTimeout(undoTimer);
   undoTimer = setTimeout(hideUndo, 4000);
@@ -485,12 +555,12 @@ function enterSim() {
   if (gpsOn) stopGps();
   saveTrip();
   simStash = engine.snapshot();
-  engine.beginSession();
+  if (engine.preferred !== 'trip') engine.beginSession();
   sim = new RouteSimulator(engine, () => playSim(false));
   sim.kmh = settings.simSpeed;
   if (book.type === 'pdf') sim.limit = mFor(book.view.height) ?? Infinity;     // up to the end of the paper
   $('simBar').hidden = false;
-  $('btnSimDetour').disabled = engine.mode !== 'coord';
+  $('btnSimDetour').disabled = engine.mode === 'trip';
   setDetour(false);
   render();
   if (book.points.length < 2) toast('Calibrate the PDF to see it scroll.');
@@ -626,7 +696,7 @@ function showInspector() {
   }
   $('inspector').showModal();
 }
-$('btnForce').onclick = () => { $('inspector').close(); openBuffer(lastFile.name, lastFile.buffer, { force: true }); };
+$('btnForce').onclick = () => { $('inspector').close(); gpxFile = pendingGpx; openBuffer(lastFile.name, lastFile.buffer, { force: true }); };
 $('btnCopyReport').onclick = async () => {
   try { await navigator.clipboard.writeText(JSON.stringify(lastReport, null, 2)); $('btnCopyReport').textContent = 'Copied'; }
   catch { $('btnCopyReport').textContent = 'Copying is blocked here'; }
@@ -676,16 +746,18 @@ const actions = {
   open: () => $('file').click(),
   demo: () => openDemo(),
   sim: enterSim,
+  addGpx: () => $('fileGpx').click(),
+  removeGpx,
   inspect: showInspector,
   calibrate: () => { if (sim) exitSim(); setCalibrating(true); },
 };
 document.querySelectorAll('[data-act]').forEach(b => { b.onclick = () => actions[b.dataset.act](); });
-$('file').onchange = async e => {
-  const f = e.target.files[0];
+$('file').onchange = $('fileGpx').onchange = async e => {
+  const files = [...e.target.files];
   e.target.value = '';                                 // the same file can be chosen again
-  if (!f) return;
+  if (!files.length) return;
   closeDialogs();
-  try { await openBuffer(f.name, await f.arrayBuffer()); }
+  try { await openFiles(files, { track: e.target.id === 'fileGpx' }); }
   catch (err) { toast('The file could not be read: ' + err.message, { bad: true }); }
 };
 
@@ -695,7 +767,7 @@ $('btnMenu').onclick = () => {
     : `${book.model.title}${book.model.author ? ' by ' + book.model.author : ''}: ${book.model.waypoints.length} notes, ${km(book.points[book.points.length - 1].m)} km, ${book.model.format}`;
   $('pdfOptions').hidden = book?.type !== 'pdf';
   $('btnInspect').disabled = !lastReport;
-  showWake(); showMode();
+  showWake(); showMode(); showGpxMenu();
   $('menu').showModal();
 };
 $('btnTrip').onclick = $('btnReset').onclick = () => { $('tripInput').value = km(engine.total); $('tripDialog').showModal(); };
@@ -760,6 +832,7 @@ function applySettings() {
   $('optMode').value = settings.trackingMode;
   $('optVehicle').value = settings.vehicle;
   $('optDebug').checked = settings.debug;
+  $('optOffTrack').value = settings.gpx.offTrackThresholdMeters ?? GPX_CONFIG.offTrackThresholdMeters; $('outOffTrack').textContent = $('optOffTrack').value + ' m';
   const c = trackingConfig();
   document.querySelectorAll('[data-track]').forEach(i => {
     if (i.type === 'checkbox') i.checked = c[i.dataset.track];
@@ -794,8 +867,26 @@ document.querySelectorAll('[data-track]').forEach(i => i.addEventListener('input
   engine.configure(trackingConfig()); saveSettings(); applySettings();
 }));
 setting('simSpeed', 'input', t => { settings.simSpeed = +t.value; if (sim) sim.kmh = +t.value; });
+function showGpxMenu() {
+  const g = engine.gpx, diff = engine.lengthDifference;
+  $('gpxInfo').textContent = g ? `${gpxFile.name}: ${km(g.length)} km` : 'Add the GPX track of this roadbook to follow it exactly, also with a PDF.';
+  $('btnGpxAdd').textContent = g ? 'Replace GPX' : 'Add GPX';
+  $('btnGpxRemove').disabled = !g;
+  $('gpxTools').hidden = !g;
+  if (!g) return;
+  $('optSync').disabled = !engine.canSyncLength;
+  $('syncInfo').textContent = engine.pinned ? 'Not needed: every note is pinned to its place on the track by its coordinates.'
+    : diff === null ? 'Calibrate the PDF first, so that the app knows its length.'
+    : `GPX ${km(g.length)} km, roadbook ${km(engine.roadLength)} km (${diff < 0 ? '\u2212' : '+'}${Math.abs(diff * 100).toFixed(1)}%). ` +
+      (engine.canSyncLength ? 'Stretches the track to the length of the roadbook.' : 'Too different to stretch. For a PDF, place the last marker at the finish.');
+  $('trimInfo').textContent = `Trim ${trimText()} km`;
+  $('btnTrim').disabled = !engine.trim && !engine.shift;
+}
+$('btnTrim').onclick = () => { engine.clearTrim(); saveTrip(); showGpxMenu(); };
+setting('optOffTrack', 'input', t => { settings.gpx.offTrackThresholdMeters = +t.value; if (engine.gpx) engine.gpx.config.offTrackThresholdMeters = +t.value; });
+
 function showMode() {
-  $('modeInfo').textContent = !book ? '' : engine.mode === 'coord'
+  $('modeInfo').textContent = !book ? '' : engine.mode === 'gpx' ? 'Matching your position with the GPX track.' : engine.mode === 'coord'
     ? 'Matching your position with the coordinates of the notes' + (engine.track ? ' and the track.' : '.')
     : 'Matching the trip distance' + (engine.hasCoords ? (engine.far ? ', because you are far from this route.' : '.') : ': this roadbook has no coordinates.');
 }
@@ -819,6 +910,7 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 }
 (async () => {
   const last = await store.loadFile();
+  gpxFile = last?.gpx || null;
   if (last?.demo) await openDemo({ restore: true });
   else if (last?.buffer) await openBuffer(last.name, last.buffer, { restore: true, force: last.force });
   if (!book) { $('welcome').hidden = false; }

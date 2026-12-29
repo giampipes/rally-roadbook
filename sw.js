@@ -6,10 +6,10 @@
  * CDN files: versioned, so cached for good.
  * ===================================================================== */
 
-const CACHE = 'rally-roadbook-v3';       // change the number to drop old files
+const CACHE = 'rally-roadbook-v4';       // change the number to drop old files
 
 const APP = ['./', 'index.html', 'manifest.json', 'css/style.css',
-  'js/app.js', 'js/config.js', 'js/geo.js', 'js/trackingEngine.js', 'js/simulator.js', 'js/storage.js', 'js/parser.js', 'js/tulip.js', 'js/demo.js', 'js/pdfview.js',
+  'js/app.js', 'js/config.js', 'js/geo.js', 'js/trackingEngine.js', 'js/gpxEngine.js', 'js/simulator.js', 'js/storage.js', 'js/parser.js', 'js/tulip.js', 'js/demo.js', 'js/pdfview.js',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const LIBS = [                           // keep in step with js/config.js
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
