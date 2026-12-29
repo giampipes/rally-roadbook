@@ -1,0 +1,192 @@
+/* Rally Roadbook Trainer - built to be read at arm's length in full sun:
+   pure black on white, one red, heavy numerals, thick rules. */
+
+:root {
+  --bg: #fff; --fg: #000; --dim: #4a4a4a; --rule: #000; --panel: #ececec; --key: #fff;
+  --red: #d00000; --on-red: #fff; --go: #00682a; --on-go: #fff; --past: #dcdcdc;
+  --tap: 58px;
+  font: 16px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #000; --fg: #fff; --dim: #b5b5b5; --rule: #8a8a8a; --panel: #1c1c1c; --key: #000;
+  --red: #ff4d4d; --on-red: #000; --go: #43d17a; --on-go: #000; --past: #262626;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+@media (max-width: 350px) { .gauge { padding: 2px 5px; } .gauge.trip b { font-size: 28px !important; } .gauge b { font-size: 20px !important; } .wp .num { font-size: 11px !important; } .wp .dist { padding: 5px !important; } }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+body {
+  background: var(--bg); color: var(--fg);
+  height: 100vh; height: 100dvh;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent;
+}
+button, input, output { font: inherit; color: inherit; }
+button {
+  min-height: 48px; padding: 6px 10px; border: 2px solid var(--rule); border-radius: 6px;
+  background: var(--key); font-weight: 700; touch-action: manipulation;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+button:active { background: var(--fg); color: var(--bg); }
+button:disabled { opacity: .35; }
+:focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+.primary { background: var(--fg); color: var(--bg); }
+.danger, .on { background: var(--red); color: var(--on-red); }
+.go { background: var(--go); color: var(--on-go); }
+.small { font-size: 14px; color: var(--dim); margin: 6px 0; }
+.error { color: var(--red); font-weight: 700; }
+.error:empty, .small:empty { display: none; }
+
+/* ---------- Instruments ---------- */
+#instruments {
+  display: grid; grid-template-columns: 1.35fr 1fr 1fr; border-bottom: 3px solid var(--rule);
+  font-variant-numeric: tabular-nums;
+}
+.gauge {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 4px;
+  min-width: 0; min-height: 0; padding: 2px 8px; border: 0; border-radius: 0; background: none;
+  border-right: 1px solid var(--rule); border-top: 1px solid var(--rule); font-weight: 700; white-space: nowrap;
+}
+.gauge:nth-child(-n+3) { border-top: 0; min-height: 48px; align-items: center; }
+.gauge:nth-child(3n) { border-right: 0; }
+.lbl { font-size: 12px; font-weight: 600; color: var(--dim); }
+.gauge b { font-size: 24px; font-weight: 800; line-height: 1.2; }
+.gauge.trip b { font-size: 34px; letter-spacing: -.5px; }
+.gauge.menu { flex-direction: column; justify-content: center; align-items: center; gap: 5px; }
+.gauge.menu i { width: 26px; height: 4px; background: currentColor; }
+#gAcc.weak { background: var(--red); color: var(--on-red); }
+#gAcc.weak .lbl { color: inherit; }
+
+/* ---------- Strip ---------- */
+#stage { position: relative; min-height: 0; overflow: hidden; background: var(--panel); }
+#scroller {
+  position: absolute; inset: 0; overflow-x: hidden; overflow-y: scroll; overflow-anchor: none;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain; outline: 0; scrollbar-width: none;
+}
+#scroller::-webkit-scrollbar { display: none; }
+#strip { position: relative; background: var(--bg); }
+
+/* The reading line: thin across the paper, with solid pointers at the edges. */
+#line { position: absolute; left: 0; right: 0; height: 0; border-top: 3px solid var(--red); pointer-events: none; z-index: 2; margin-top: -1.5px; }
+#line::before, #line::after { content: ""; position: absolute; top: -12.5px; border: 11px solid transparent; }
+#line::before { left: 0; border-left: 15px solid var(--red); border-right: 0; }
+#line::after { right: 0; border-right: 15px solid var(--red); border-left: 0; }
+/* Sits at the top of the strip, over notes already passed, never over the live one. */
+#lineTag {
+  position: absolute; right: 0; top: 0; z-index: 2; padding: 1px 9px; border-radius: 0 0 0 6px; pointer-events: none;
+  background: var(--red); color: var(--on-red); font-weight: 800; font-size: 20px; font-variant-numeric: tabular-nums;
+}
+#lineTag:empty { display: none; }
+#line.preview { border-top-style: dashed; }
+
+#toast {
+  position: absolute; left: 10px; right: 10px; z-index: 3; padding: 10px 12px; border-radius: 6px;
+  background: var(--fg); color: var(--bg); font-weight: 650; text-align: center;
+}
+#toast { bottom: 10px; }
+#toast.bad { background: var(--red); color: var(--on-red); }
+
+#welcome {
+  position: absolute; inset: 0; z-index: 1; overflow: auto; background: var(--bg); padding: 24px 20px;
+  display: flex; flex-direction: column; justify-content: center; gap: 12px;
+}
+#welcome h1 { margin: 0; font-size: 30px; line-height: 1.1; letter-spacing: -.5px; }
+#welcome p { margin: 0; }
+.big { min-height: 66px; font-size: 20px; width: 100%; }
+
+/* ---------- Waypoint rows: Distance | Tulip | Notes ---------- */
+.wp {
+  display: grid; grid-template-columns: 26% 43% 31%; min-height: 34vw; border-bottom: 2px solid var(--rule); background: var(--bg);
+}
+.wp > div { min-width: 0; padding: 6px; border-right: 2px solid var(--rule); }
+.wp > div:last-child { border-right: 0; }
+.wp .dist { display: flex; flex-direction: column; justify-content: space-between; padding-left: 8px; font-variant-numeric: tabular-nums; }
+.wp .total { font-size: clamp(24px, 7.6vw, 44px); font-weight: 850; letter-spacing: -1px; line-height: 1; }
+.wp .foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 4px; }
+.wp .part { border: 2px solid var(--rule); padding: 0 5px; font-size: clamp(17px, 5vw, 28px); font-weight: 750; }
+.wp .num { font-size: 14px; font-weight: 700; color: var(--dim); }
+.wp .draw { display: flex; padding: 2px; }
+.wp .tulip { width: 100%; height: auto; max-height: 46vw; margin: auto; display: block; }
+.wp .txt { display: flex; flex-direction: column; gap: 5px; font-size: clamp(14px, 4vw, 21px); font-weight: 650; line-height: 1.15; overflow-wrap: anywhere; }
+.wp .txt img { max-width: 100%; max-height: 34vw; object-fit: contain; }
+.wp .cap { font-size: clamp(18px, 5.4vw, 30px); font-weight: 850; line-height: 1; white-space: nowrap; }
+.wp .cap .kind { display: block; margin-top: 2px; }
+.wp .cap small { font-size: .5em; font-weight: 600; }
+.wp .badge { align-self: flex-start; background: var(--fg); color: var(--bg); padding: 1px 6px; border-radius: 3px; font-size: 14px; font-weight: 800; }
+.wp .limit {
+  align-self: flex-start; min-width: 40px; height: 40px; padding: 0 3px; border: 5px solid var(--red); border-radius: 20px;
+  display: grid; place-items: center; font-weight: 850; font-size: 17px;
+}
+.wp .limit.end { border-color: var(--dim); text-decoration: line-through; }
+.wp.past { background: var(--past); }
+.wp.next { box-shadow: inset 6px 0 0 var(--red); }
+.block { padding: 8px 10px; border-bottom: 2px solid var(--rule); font-weight: 650; }
+.block img { display: block; max-width: 100%; max-height: 60vh; margin: auto; }
+
+/* ---------- PDF strip ---------- */
+.slice { position: absolute; left: 0; width: 100%; overflow: hidden; background: #fff; color: #000; }
+.slice canvas { display: block; width: 100%; height: 100%; }
+/* Drawings are made for white paper: invert them as a whole in dark mode. */
+[data-theme="dark"] :is(.slice, .tulip, .txt img) { filter: invert(1) hue-rotate(180deg); }
+.mark { position: absolute; left: 0; right: 0; border-top: 3px solid #0057d8; z-index: 1; display: none; pointer-events: none; }
+.mark b { position: absolute; left: 0; top: -14px; background: #0057d8; color: #fff; padding: 2px 8px; border-radius: 0 4px 4px 0; font-variant-numeric: tabular-nums; }
+.calibrating .mark { display: block; }
+.calibrating #strip { cursor: crosshair; }
+.calibrating :is(#line, #lineTag, .adjust, .main, #simBar) { display: none; }
+
+/* ---------- Bottom controls ---------- */
+#controls { border-top: 3px solid var(--rule); background: var(--panel); padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); display: grid; gap: 6px; }
+.bar { display: flex; gap: 6px; }
+.bar button { flex: 1 1 0; min-width: 0; min-height: var(--tap); padding: 2px; line-height: 1.05; }
+.adjust button { font-size: 23px; font-weight: 850; font-variant-numeric: tabular-nums; }
+.main button { font-size: 17px; }
+.main small { display: block; font-size: 13px; font-weight: 600; }
+#simBar { align-items: center; } #simBar button { flex: 0 0 82px; min-height: 50px; }
+#simBar label { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#simBar input { width: 100%; height: 30px; } #simOut { text-align: center; font-weight: 800; font-variant-numeric: tabular-nums; }
+#calText { margin: 2px 4px 8px; font-weight: 600; }
+input[type="range"], input[type="checkbox"] { accent-color: var(--red); }
+
+/* ---------- Dialogs ---------- */
+.sheet {
+  width: min(520px, calc(100vw - 16px)); max-height: calc(100dvh - 24px); margin: 12px auto auto; padding: 14px; overflow: auto;
+  overscroll-behavior: contain; border: 3px solid var(--rule); border-radius: 10px; background: var(--bg); color: var(--fg);
+}
+.sheet::backdrop { background: rgb(0 0 0 / .6); }
+.sheet header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.sheet h2 { margin: 0; font-size: 22px; } .sheet h3 { margin: 14px 0 4px; font-size: 16px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid2 button { min-height: 58px; } .wide { width: 100%; margin: 4px 0; }
+fieldset { border: 0; border-top: 2px solid var(--rule); margin: 14px 0 0; padding: 8px 0 0; }
+legend { font-weight: 800; padding: 0 8px 0 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; font-weight: 600; }
+.row input[type="checkbox"] { width: 30px; height: 30px; flex: none; }
+.row input[type="range"] { flex: 1 1 110px; min-width: 90px; height: 34px; }
+.row output { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+kbd { border: 1px solid var(--rule); border-radius: 4px; padding: 0 6px; font: 600 14px ui-monospace, monospace; }
+.inputRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 4px; }
+.inputRow label { flex: 1 0 100%; font-weight: 700; }
+.inputRow input { flex: 1; min-width: 0; height: 60px; border: 3px solid var(--rule); border-radius: 6px; background: var(--bg); font-size: 30px; font-weight: 800; padding: 0 10px; }
+.inputRow button { min-width: 100px; min-height: 60px; }
+#insBody pre { background: var(--panel); padding: 8px; overflow: auto; max-height: 45vh; font: 12px/1.45 ui-monospace, Menlo, monospace; margin: 4px 0; }
+#insBody summary { min-height: 40px; padding: 8px 0; font-weight: 600; overflow-wrap: anywhere; }
+
+/* ---------- Phone on its side: strip left, everything else right ---------- */
+@media (orientation: landscape) and (max-height: 560px) {
+  :root { --tap: 50px; }
+  body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) min(300px, 42vw); }
+  #stage { grid-area: 1 / 1 / 3 / 2; border-right: 3px solid var(--rule); }
+  #instruments { grid-area: 1 / 2; }
+  .gauge { padding: 1px 5px; } .gauge b { font-size: 19px; } .gauge.trip b { font-size: 26px; } .lbl { font-size: 11px; }
+  #controls { grid-area: 2 / 2; border-top: 0; align-content: end; overflow: auto; }
+  .bar.main { flex-wrap: wrap; } .bar.main button { flex: 1 0 30%; }
+  .adjust button { font-size: 18px; }
+  #simBar { flex-wrap: wrap; } #simBar label { order: -1; flex: 1 0 100%; } #simBar button { flex: 1; min-height: 44px; }
+  .wp { min-height: 17vw; }
+  .wp .total { font-size: 32px; } .wp .part { font-size: 21px; } .wp .txt { font-size: 16px; } .wp .cap { font-size: 22px; }
+  .wp .tulip { max-height: 26vw; }
+}

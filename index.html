@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rally Roadbook Trainer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Practise reading rally roadbooks: the tulips scroll with your GPS distance.">
+
+  <!-- Install to home screen -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Roadbook">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+
+  <link rel="stylesheet" href="css/style.css">
+  <!-- PDF.js and JSZip are fetched from the CDN by app.js only when a file needs them. -->
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+  <!-- ============ Instruments ============ -->
+  <header id="instruments">
+    <button class="gauge trip" id="btnTrip" aria-label="Trip distance, tap to set">
+      <span class="lbl">Trip km</span><b id="hTotal">0.00</b></button>
+    <button class="gauge" id="btnPartial" aria-label="Partial distance, tap to zero">
+      <span class="lbl">Partial</span><b id="hPartial">0.00</b></button>
+    <button class="gauge menu" id="btnMenu" aria-label="Menu"><i></i><i></i><i></i></button>
+    <div class="gauge"><span class="lbl">km/h</span><b id="hSpeed">--</b></div>
+    <div class="gauge"><span class="lbl">CAP</span><b id="hCap">--</b></div>
+    <div class="gauge" id="gAcc"><span class="lbl" id="hGps">GPS off</span><b id="hAcc">--</b></div>
+  </header>
+
+  <!-- ============ Roadbook strip ============ -->
+  <main id="stage">
+    <div id="scroller" tabindex="-1">
+      <div id="roomAbove"></div>
+      <div id="strip"></div>
+      <div id="roomBelow"></div>
+    </div>
+    <div id="line" hidden></div>
+    <div id="lineTag"></div>
+    <section id="welcome" hidden>
+      <h1>Rally Roadbook Trainer</h1>
+      <p>Open a roadbook, start the GPS, and the strip follows your distance.</p>
+      <button class="big primary" data-act="open">Open PDF or .rdbk</button>
+      <button class="big" data-act="demo">Try the demo roadbook</button>
+      <p class="small">Train off public roads or let a passenger hold the phone. Traffic comes first.</p>
+    </section>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+  </main>
+
+  <!-- ============ Bottom controls ============ -->
+  <footer id="controls">
+    <div id="simBar" class="bar" hidden>
+      <button id="btnSimPlay">Play</button>
+      <label><input id="simSpeed" type="range" min="0" max="120" step="5" aria-label="Simulated speed"><output id="simOut"></output></label>
+      <button id="btnSimExit">Exit sim</button>
+    </div>
+    <div id="calBar" hidden>
+      <p id="calText"></p>
+      <div class="bar">
+        <button id="btnCalAuto">Auto-detect</button>
+        <button id="btnCalClear">Clear all</button>
+        <button id="btnCalDone" class="primary">Done</button>
+      </div>
+    </div>
+    <div class="bar adjust">
+      <button data-adj="-100">&minus;0.1</button>
+      <button data-adj="-10">&minus;0.01</button>
+      <button data-adj="10">+0.01</button>
+      <button data-adj="100">+0.1</button>
+    </div>
+    <div class="bar main">
+      <button id="btnPrev" aria-label="Previous waypoint">&#9650;<small>Prev</small></button>
+      <button id="btnNext" aria-label="Next waypoint">&#9660;<small>Next</small></button>
+      <button id="btnFollow">Lock<small>scroll</small></button>
+      <button id="btnGps" class="go">Start<small>GPS</small></button>
+      <button id="btnReset">Reset<small>trip</small></button>
+    </div>
+  </footer>
+
+  <!-- ============ Dialogs ============ -->
+  <dialog id="menu" class="sheet">
+    <header><h2>Menu</h2><button data-close>Close</button></header>
+    <p id="bookInfo" class="small"></p>
+    <div class="grid2">
+      <button class="primary" data-act="open">Open file</button>
+      <button data-act="demo">Demo roadbook</button>
+      <button data-act="sim">Sim mode</button>
+      <button data-act="inspect" id="btnInspect">Inspect file</button>
+    </div>
+
+    <fieldset id="pdfOptions">
+      <legend>PDF strip</legend>
+      <button class="wide" data-act="calibrate">Calibrate distances</button>
+      <label class="row">Two roadbook columns per page <input type="checkbox" id="optCols"></label>
+      <label class="row">Crop page margins <input type="checkbox" id="optCrop"></label>
+      <div id="cropSliders">
+        <label class="row">Top <input type="range" min="0" max="35" step="0.5" data-crop="top"><output></output></label>
+        <label class="row">Bottom <input type="range" min="0" max="35" step="0.5" data-crop="bottom"><output></output></label>
+        <label class="row">Left <input type="range" min="0" max="35" step="0.5" data-crop="left"><output></output></label>
+        <label class="row">Right <input type="range" min="0" max="35" step="0.5" data-crop="right"><output></output></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Display</legend>
+      <label class="row">Dark mode <input type="checkbox" id="optDark"></label>
+      <label class="row">Keep the screen on <input type="checkbox" id="optWake"></label>
+      <p id="wakeInfo" class="small"></p>
+      <label class="row">Reading line <input type="range" id="optLine" min="15" max="75" step="1"><output id="outLine"></output></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>GPS filter</legend>
+      <label class="row">Ignore moves under <input type="range" id="optMove" min="2" max="10" step="1"><output id="outMove"></output></label>
+      <label class="row">Ignore accuracy worse than <input type="range" id="optAcc" min="10" max="50" step="5"><output id="outAcc"></output></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Remote keys</legend>
+      <p class="small"><kbd>+</kbd> <kbd>-</kbd> trip &plusmn;0.01 &nbsp; <kbd>&rarr;</kbd> <kbd>&larr;</kbd> trip &plusmn;0.1<br>
+        <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous waypoint<br>
+        <kbd>Space</kbd> lock scroll, or play/pause in sim mode</p>
+      <p class="small">Last key received: <b id="lastKey">none</b></p>
+    </fieldset>
+  </dialog>
+
+  <dialog id="tripDialog" class="sheet">
+    <header><h2>Trip distance</h2><button data-close>Cancel</button></header>
+    <button class="big danger" id="btnTripZero">Reset to 0.00</button>
+    <form id="tripForm" method="dialog" class="inputRow">
+      <label for="tripInput">Set to km</label>
+      <input id="tripInput" inputmode="decimal" autocomplete="off">
+      <button class="primary">Set</button>
+    </form>
+  </dialog>
+
+  <dialog id="markDialog" class="sheet">
+    <header><h2>Distance at this point</h2><button data-close>Cancel</button></header>
+    <form id="markForm" method="dialog" class="inputRow">
+      <label for="markInput">Total km</label>
+      <input id="markInput" inputmode="decimal" autocomplete="off">
+      <button class="primary">Save</button>
+    </form>
+    <p id="markError" class="error" role="alert"></p>
+    <button class="wide" id="btnMarkDelete">Delete this marker</button>
+  </dialog>
+
+  <dialog id="inspector" class="sheet">
+    <header><h2>File inspector</h2><button data-close>Close</button></header>
+    <p id="insError" class="error"></p>
+    <button class="wide" id="btnForce">Try to read it anyway</button>
+    <div id="insBody"></div>
+    <button class="wide" id="btnCopyReport">Copy report</button>
+  </dialog>
+
+  <!-- No "accept" filter: iOS greys out unknown extensions such as .rdbk -->
+  <input type="file" id="file" hidden>
+  <noscript>This app needs JavaScript.</noscript>
+</body>
+</html>
