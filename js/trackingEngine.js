@@ -49,6 +49,10 @@ export const TRACKING_CONFIG = {
   offRouteFixes: 3,          // ...for this many fixes in a row
   farFromRouteMeters: 5000,  // automatic mode uses the tripmeter if the route is this far away
 
+  // --- Snap button ---
+  snapPreferenceMeters: 15,  // where notes overlap, prefer the one near/after the active note by up to this much
+  maxFixAgeSeconds: 10,      // an older position is not used for snapping
+
   geolocation: { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 },
 };
 
@@ -161,6 +165,7 @@ export class TrackingEngine {
     this.watchId = null;
     this.total = 0;                        // trip, metres
     this.partialBase = 0;                  // trip at the last partial reset
+    this.ridden = 0;                       // metres ever measured, never corrected
     this.setRoute({ points: [] });
   }
 
@@ -255,6 +260,7 @@ export class TrackingEngine {
     const r = this.filter.push(fix);
     this.accuracy = fix.accuracy; this.signal = r.status; this.lastFixAt = Date.now();
     if (['poor', 'old', 'jump'].includes(r.status)) return this.onChange();
+    this.lastGoodAt = Date.now();
 
     const gpsSpeed = Number.isFinite(fix.speed) && fix.speed >= 0 ? fix.speed : r.speed;
     this.rawSpeed = gpsSpeed < 0.5 ? 0 : gpsSpeed;
@@ -265,7 +271,7 @@ export class TrackingEngine {
     this.updatedAt = performance.now();
 
     const from = r.status === 'reanchor' || !this.pos ? fix : this.pos;
-    this.total += r.added; this.sinceAnchor += r.added;
+    this.total += r.added; this.sinceAnchor += r.added; this.ridden += r.added;
     if (r.status !== 'still' && r.status !== 'jitter') this.pos = fix;
     if (r.gap) this.onEvent({ type: 'gap', meters: r.added });
 
@@ -288,7 +294,7 @@ export class TrackingEngine {
     this.rawSpeed = speed;
     this.smooth.push(speed, heading, time);
     this.updatedAt = performance.now();
-    this.total += meters; this.sinceAnchor += meters;
+    this.total += meters; this.sinceAnchor += meters; this.ridden += meters;
     this.#matchTrip();
     this.onChange();
   }
@@ -356,7 +362,7 @@ export class TrackingEngine {
   }
 
   #reach(i, closest, reason) {
-    this.phase = REACHED; this.closest = closest;
+    this.phase = REACHED; this.closest = closest; this.aiming = false;
     this.lastTrigger = reason;
     this.#clearOffRoute();
     this.onEvent({ type: 'reached', index: i, reason });
@@ -379,7 +385,7 @@ export class TrackingEngine {
       this.phase = FINISHED;
       return this.onEvent({ type: 'finish', reason });
     }
-    this.active++; this.phase = APPROACH; this.closest = null;
+    this.active++; this.phase = APPROACH; this.closest = null; this.aiming = false;
     this.onEvent({ type: 'advance', index: this.active, reason });
   }
 
@@ -449,7 +455,7 @@ export class TrackingEngine {
     if (this.far) {
       if (this.points.some(p => haversine(fix, p) < 100)) {
         this.far = false;
-        this.snapNearest();
+        this.snapToClosestWaypoint();
         this.onEvent({ type: 'mode', mode: 'coord' });
       }
     } else if (this.anchorIndex < 0 || this.signal === 'first') {
@@ -470,6 +476,8 @@ export class TrackingEngine {
     let i = -1;
     while (i + 1 < pts.length && pts[i + 1].m <= this.total + 0.5) i++;
     this.anchorIndex = i; this.closest = null; this.offset = 0; this.adjusted = false;
+    this.aiming = false;                   // riding towards a note chosen with the Snap button
+    this.beforeSnap = null;                // any other override ends the chance to undo a snap
     this.sinceAnchor = i >= 0 ? this.total - pts[i].m : 0;
     const here = i >= 0 && this.sinceAnchor < (this.mode === 'coord' ? this.config.exitMeters : this.config.captureRadius);
     if (here) { this.active = i; this.phase = REACHED; }
@@ -521,44 +529,80 @@ export class TrackingEngine {
     this.onChange();
   }
 
-  /**
-   * One-tap recovery. On the track: continue from there. Off the track: aim
-   * for the nearest waypoint. Returns {index, meters} of the active waypoint.
-   */
-  snapNearest() {
-    const pts = this.points, pos = this.filter.last || this.pos;
-    if (!pts.length) return null;
-    if (!this.hasCoords || !pos) {                          // Mode B: nearest by distance
-      let i = 0;
-      pts.forEach((p, k) => { if (Math.abs(p.m - this.total) < Math.abs(pts[i].m - this.total)) i = k; });
-      this.snapTo(i, `Snapped to ${i + 1}`);
-      return { index: i, meters: 0 };
-    }
-    const cost = p => haversine(pos, p) + this.#detourCost(p.m, this.position());
-    let i = 0;
-    pts.forEach((p, k) => { if (cost(p) < cost(pts[i])) i = k; });
-    const d = haversine(pos, pts[i]);
-    const on = this.track && this.#project(pos, 0, this.track.length - 1, this.position());
+  /* ----------------------- Snap to closest note ----------------------- */
 
-    if (on && on.d <= this.config.offRouteMeters) this.total = on.m;
-    else {
-      // Riding away from it? Then it is behind you: aim for the following one.
-      const behind = d > this.config.captureRadius && this.course !== null && this.rawSpeed >= this.config.headingMinSpeed &&
-                     angleDiff(this.course, bearing(pos, pts[i])) > 90 && !this.track;
-      if (behind && i < pts.length - 1) this.total = Math.min(pts[i].m + d, pts[i + 1].m - 1);
-      else this.total = Math.max(pts[i].m - d, i ? pts[i - 1].m + this.config.captureRadius : 0);
+  /**
+   * One tap: make the note closest to my GPS position the active one, set the
+   * trip to its distance and the partial to zero.
+   * @returns {ok: true, index, meters}
+   *       or {ok: false, reason: 'no-coords' | 'no-fix' | 'far', meters?}
+   */
+  snapToClosestWaypoint() {
+    if (!this.hasCoords) return { ok: false, reason: 'no-coords' };
+    const pos = this.filter.last, c = this.config;
+    // With the real GPS, an old position is as bad as none.
+    if (!pos || (this.running && Date.now() - this.lastGoodAt > c.maxFixAgeSeconds * 1000)) return { ok: false, reason: 'no-fix' };
+
+    const i = this.#closestWaypoint(pos), p = this.points[i], d = haversine(pos, p);
+    if (d > c.farFromRouteMeters) return { ok: false, reason: 'far', meters: d };
+
+    const undo = { state: this.snapshot(), ridden: this.ridden };
+    this.snapTo(i, `Snapped to ${i + 1} (${Math.round(d)} m away)`);
+    if (this.mode === 'coord') {
+      if (d <= c.captureRadius) {
+        this.closest = { d, total: this.total };           // at the note: leave it by the normal exit rule
+      } else if (!this.#isBehind(i, pos)) {
+        // Still ahead of me: it stays active until I really get there.
+        const leg = i ? p.m - this.points[i - 1].m : 0;
+        Object.assign(this, { phase: APPROACH, anchorIndex: i - 1, sinceAnchor: leg, aiming: true });
+        this.rejoin = { limit: d + c.offRouteMeters * 2 }; // no off-route message on the way
+      }
     }
-    this.#indexFromTrip();
-    if (this.anchorIndex >= 0) this.partialBase = pts[this.anchorIndex].m;
-    if (!(on && on.d <= this.config.offRouteMeters)) {
-      const target = pts[this.active];
-      // The ride back does not count as ridden leg: accept the waypoint on arrival.
-      if (this.anchorIndex >= 0) this.sinceAnchor = target.m - pts[this.anchorIndex].m;
-      this.rejoin = { limit: haversine(pos, target) + this.config.offRouteMeters * 2 };
-    }
-    this.lastTrigger = `Snapped to ${this.active + 1}`;
+    this.beforeSnap = undo;
     this.onChange();
-    return { index: this.active, meters: haversine(pos, pts[this.active]) };
+    return { ok: true, index: i, meters: d };
+  }
+
+  /** Take the last snap back. What was ridden since then is kept. */
+  undoSnap() {
+    const u = this.beforeSnap;
+    if (!u) return false;
+    const since = this.ridden - u.ridden;
+    this.restore(u.state);                                 // also clears beforeSnap
+    this.total += since; this.sinceAnchor += since;
+    if (this.mode === 'trip') this.#matchTrip();
+    this.lastTrigger = 'Snap undone';
+    this.onChange();
+    return true;
+  }
+
+  /**
+   * Closest by Haversine over all waypoints. Where the route overlaps itself,
+   * a small handicap decides: notes further from the active one, notes behind
+   * it, and notes that are ridden in another direction have to be nearer.
+   */
+  #closestWaypoint(pos) {
+    const max = this.config.snapPreferenceMeters;
+    const heading = this.course !== null && this.rawSpeed >= this.config.headingMinSpeed ? this.course : null;
+    let best = 0, bestCost = Infinity;
+    this.points.forEach((p, i) => {
+      const steps = i - this.active, turn = this.turns[i];
+      const order = Math.min(max, steps >= 0 ? steps : -steps * 2);
+      const wrongWay = heading !== null && turn && !withinTurn(heading, turn, this.config.headingTolerance) ? max : 0;
+      const cost = haversine(pos, p) + order + wrongWay;
+      if (cost < bestCost) { best = i; bestCost = cost; }
+    });
+    return best;
+  }
+
+  /** Have I already ridden past waypoint i? */
+  #isBehind(i, pos) {
+    const p = this.points[i];
+    if (this.track) {
+      const on = this.#project(pos, 0, this.track.length - 1, p.m);
+      return on.d <= this.config.offRouteMeters && on.m > p.m;   // off the track you have to ride back to it
+    }
+    return this.course !== null && this.rawSpeed >= this.config.headingMinSpeed && angleDiff(this.course, bearing(pos, p)) > 90;
   }
 
   /* --------------------------- For the screen -------------------------- */
@@ -590,8 +634,8 @@ export class TrackingEngine {
   }
 
   snapshot() {
-    const { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset } = this;
-    return { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset };
+    const { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming } = this;
+    return { total, partialBase, active, phase, anchorIndex, sinceAnchor, offset, closest, adjusted, aiming };
   }
   restore(s) {
     if (!s || !Number.isFinite(s.total)) return;
@@ -599,7 +643,8 @@ export class TrackingEngine {
     this.#indexFromTrip();
     // Trust the saved waypoint only if it belongs to this roadbook.
     if (this.points[s.active] && s.anchorIndex < this.points.length && s.phase) {
-      Object.assign(this, { active: s.active, phase: s.phase, anchorIndex: s.anchorIndex, sinceAnchor: s.sinceAnchor, offset: s.offset || 0 });
+      Object.assign(this, { active: s.active, phase: s.phase, anchorIndex: s.anchorIndex, sinceAnchor: s.sinceAnchor, offset: s.offset || 0,
+                            closest: s.closest ?? null, adjusted: !!s.adjusted, aiming: !!s.aiming });
     }
     this.onChange();
   }

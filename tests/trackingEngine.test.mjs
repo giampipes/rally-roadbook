@@ -162,7 +162,7 @@ test('off route: no false alarm, alarm on a wrong turn, silent return, snap', ()
 
   const e = make(route(SQUARE)); ride(e, [[0, 0], [0, 400], [0, 650]], 10);
   assert.equal(e.offRoute.kind, 'off'); assert.ok(e.offRoute.meters > 100);
-  const r = e.snapNearest(); assert.ok(r.index >= 1); assert.equal(e.offRoute, null);
+  const r = e.snapToClosestWaypoint(); assert.equal(r.index, 1); assert.equal(e.offRoute, null);
   ride(e, [[0, 650], [0, 640], [0, 400], [300, 400], [300, 500]], 10);
   assert.equal(e.offRoute, null); assert.equal(e.active, 3);
   assert.ok(Math.abs(e.total - 800) < 25, 'trip ' + e.total);
@@ -170,17 +170,72 @@ test('off route: no false alarm, alarm on a wrong turn, silent return, snap', ()
 test('off route: starting in the middle, one tap finds the place', () => {
   const e = make(route(SQUARE)); ride(e, [[300, 600], [300, 700]], 10);
   assert.equal(e.offRoute.kind, 'start');
-  assert.equal(e.snapNearest().index, 3);
-  assert.ok(Math.abs(e.total - 1000) < 25);
+  assert.equal(e.snapToClosestWaypoint().index, 3);
+  assert.deepEqual([e.total, e.partial, e.phase, e.aiming], [1200, 0, 'approach', true]);
   ride(e, [[300, 700], [300, 900], [400, 900]], 10); assert.equal(e.active, 4);
   const n = make(route(SQUARE, { withTrack: false })); ride(n, [[300, 600], [300, 700]], 10);
-  n.snapNearest(); ride(n, [[300, 700], [300, 900], [400, 900]], 10); assert.equal(n.active, 4);
+  n.snapToClosestWaypoint(); ride(n, [[300, 700], [300, 900], [400, 900]], 10); assert.equal(n.active, 4);
 });
 test('a route far away falls back to the tripmeter in automatic mode only', () => {
   const far = SQUARE.map(([x, y]) => [x + 50000, y]);
   const e = make(route(SQUARE)); ride(e, [far[0], far[1], [50000, 500]], 10);
   assert.equal(e.mode, 'trip'); assert.equal(e.active, 2); assert.equal(e.offRoute, null);
   const f = make(route(SQUARE)); f.setPreferredMode('coord'); ride(f, [far[0], far[1]], 10); assert.equal(f.mode, 'coord');
+});
+
+/* ------------------------------ Snap button ------------------------------ */
+const stand = (e, xy, extra = {}) => { e.t += 1000; e.ingestFix({ ...ll(xy), accuracy: 5, speed: 0, heading: null, time: e.t, ...extra }); };
+
+test('snap: picks the closest of all notes, sets trip and partial, then tracks on', () => {
+  const e = make(route(SQUARE)); ride(e, [[0, 0], [0, 100]], 10);
+  stand(e, [296, 893]); stand(e, [296, 893]); stand(e, [296, 893]);                       // carried there: a jump
+  const r = e.snapToClosestWaypoint();
+  assert.deepEqual([r.ok, r.index, Math.round(r.meters)], [true, 3, 8]);
+  assert.deepEqual([e.active, e.phase, e.total, e.partial, e.position()], [3, 'reached', 1200, 0, 1200]);
+  ride(e, [[296, 893], [300, 900], [500, 900]], 10);
+  assert.equal(e.active, 4); assert.ok(Math.abs(e.total - 1400) < 25, 'trip ' + e.total);
+});
+test('snap: a note still ahead stays active until it is reached; one behind does not', () => {
+  for (const withTrack of [true, false]) {
+    const e = make(route(SQUARE, { withTrack })); ride(e, [[0, 200], [0, 290]], 10);
+    assert.equal(e.snapToClosestWaypoint().index, 1);
+    ride(e, [[0, 300], [0, 360]], 10); assert.deepEqual([e.active, e.phase, e.position()], [1, 'approach', 400]);
+    assert.equal(e.offRoute, null);
+    ride(e, [[0, 360], [0, 400], [100, 400]], 10); assert.equal(e.active, 2); assert.ok(Math.abs(e.total - 500) < 25);
+    const b = make(route(SQUARE, { withTrack })); ride(b, [[60, 400], [110, 400]], 10);
+    assert.equal(b.snapToClosestWaypoint().index, 1); ride(b, [[110, 400], [150, 400]], 10); assert.equal(b.active, 2);
+  }
+});
+test('snap: on out-and-back and figure-eight routes the note near the active one wins', () => {
+  const out = [[0, 0], [0, 500], [0, 1000], [0, 1500], [5, 1000], [5, 500], [5, 0]];       // notes 1/5 and 2/4 overlap
+  for (const [active, expected] of [[1, 1], [4, 5], [5, 5]]) {
+    const e = make(route(out)); e.snapTo(active); e.beginSession(); stand(e, [2.5, 500]);
+    assert.equal(e.snapToClosestWaypoint().index, expected, 'active ' + active);
+  }
+  // Riding south, the direction finds the way back even if the index is stuck on the way out.
+  const e = make(route(out)); e.snapTo(1); e.beginSession(); ride(e, [[2, 560], [2, 505]], 10);
+  assert.equal(e.snapToClosestWaypoint().index, 5);
+  // A clearly closer note always wins, however far it is in the list.
+  const f = make(route(out)); f.snapTo(1); f.beginSession(); stand(f, [5, 40]); assert.ok([0, 6].includes(f.snapToClosestWaypoint().index));
+});
+test('snap: undo brings everything back and keeps the metres ridden since', () => {
+  const e = make(route(SQUARE)); ride(e, [[0, 0], [0, 400], [130, 400]], 10);
+  const before = e.snapshot(); e.snapToClosestWaypoint(); assert.notDeepEqual(e.snapshot(), before);
+  assert.equal(e.undoSnap(), true); assert.deepEqual(e.snapshot(), before); assert.equal(e.undoSnap(), false);
+  e.snapToClosestWaypoint(); const r0 = e.ridden; ride(e, [[140, 400], [170, 400]], 10); const more = e.ridden - r0;
+  assert.ok(more >= 20); e.undoSnap();
+  assert.ok(Math.abs(e.total - before.total - more) < 0.01); assert.equal(e.active, 2);
+  ride(e, [[170, 400], [300, 400], [300, 500]], 10); assert.equal(e.active, 3);
+  e.snapToClosestWaypoint(); e.adjust(10); assert.equal(e.undoSnap(), false, 'a later correction ends the undo');
+});
+test('snap: says why it cannot work and then changes nothing', () => {
+  const b = make({ points: [0, 310, 580].map(m => ({ m })) }); b.ingestDistance(100); const s = b.snapshot();
+  assert.deepEqual(b.snapToClosestWaypoint(), { ok: false, reason: 'no-coords' }); assert.deepEqual(b.snapshot(), s);
+  const e = make(route(SQUARE)); assert.equal(e.snapToClosestWaypoint().reason, 'no-fix');
+  stand(e, [0, 0], { accuracy: 90 }); assert.equal(e.snapToClosestWaypoint().reason, 'no-fix');
+  stand(e, [90000, 0]); assert.equal(e.snapToClosestWaypoint().reason, 'far'); assert.equal(e.total, 0);
+  const g = make(route(SQUARE)); g.start({ watchPosition: () => 1, clearWatch() {} }); stand(g, [0, 400]);
+  g.lastGoodAt -= 11000; assert.equal(g.snapToClosestWaypoint().reason, 'no-fix', 'old position');
 });
 
 /* ---------------------------- Mode B: tripmeter ---------------------------- */

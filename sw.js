@@ -6,7 +6,7 @@
  * CDN files: versioned, so cached for good.
  * ===================================================================== */
 
-const CACHE = 'rally-roadbook-v2';       // change the number to drop old files
+const CACHE = 'rally-roadbook-v3';       // change the number to drop old files
 
 const APP = ['./', 'index.html', 'manifest.json', 'css/style.css',
   'js/app.js', 'js/config.js', 'js/geo.js', 'js/trackingEngine.js', 'js/simulator.js', 'js/storage.js', 'js/parser.js', 'js/tulip.js', 'js/demo.js', 'js/pdfview.js',

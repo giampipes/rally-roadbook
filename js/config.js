@@ -27,7 +27,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 /** Keyboard / Bluetooth remote mapping: KeyboardEvent.key -> action name.
- *  Actions: plus, minus, plusBig, minusBig, next, prev, space, gps
+ *  Actions: plus, minus, plusBig, minusBig, next, prev, space, gps, snap
  *  To find out what your handlebar remote sends, open the menu > "Remote
  *  keys" and press its buttons: the key name is shown there. */
 export const KEYMAP = {
@@ -37,5 +37,6 @@ export const KEYMAP = {
   'ArrowUp': 'prev',
   'ArrowRight': 'plusBig',
   'ArrowLeft': 'minusBig',
+  's': 'snap', 'S': 'snap',            // snap to the closest note
   ' ': 'space', 'Spacebar': 'space',   // sim mode: play/pause, otherwise: lock/follow
 };

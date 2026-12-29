@@ -45,6 +45,7 @@ that is not https. To test GPS on the phone before publishing:
 |---|---|
 | −0.1 / −0.01 / +0.01 / +0.1 | Correct the trip. Hold to repeat. |
 | Prev / Next | Snap the trip to a note (or PDF marker) and zero the partial. Tap quickly to walk through several. |
+| 📍 Snap | Make the note closest to your GPS position the active one, set the trip to its distance and the partial to 0.00. **Undo** stays for 4 seconds. Dashed when there is no GPS position or the file has no coordinates (PDF). |
 | Lock scroll / Live follow | Stop the strip to read ahead, then return to your position. Dragging the strip pauses it for 5 seconds; **Resume Live GPS** returns at once. |
 | Tap **Trip km** or **Reset** | Reset, or type an exact distance. |
 | Tap **Partial** | Zero the partial. |
@@ -52,7 +53,7 @@ that is not https. To test GPS on the phone before publishing:
 The partial restarts by itself at each note, so it compares directly with the printed one (can be switched off in the menu).
 Leaving Sim mode brings back your real trip.
 
-**Keyboard / Bluetooth remote:** `+` `-` = ±0.01, `→` `←` = ±0.1, `↓` `↑` = next / previous note, `Space` = lock scroll
+**Keyboard / Bluetooth remote:** `+` `-` = ±0.01, `→` `←` = ±0.1, `↓` `↑` = next / previous note, `S` = snap to the closest note, `Space` = lock scroll
 (play/pause in Sim mode). Menu > *Remote keys* shows the name of any key received; assign it in `KEYMAP` in `js/config.js`.
 The remote must act as a *keyboard*: volume and media buttons are not passed on to web pages.
 
@@ -73,6 +74,10 @@ Menu > *Tracking* > *Follow by* overrides the automatic choice. A trip corrected
 **Sim mode** sends made-up GPS positions (Mode A) or distances (Mode B) through the same engine. **Detour** leaves the route,
 to try the warning. The overlay shows the mode, the distance to the next note, the GPS quality and the last trigger; *Debug
 overlay* in the menu keeps it on during real rides.
+
+**Snap** compares your position with every note. If the closest one is still ahead, it stays active and the tag shows how far it is;
+the trip counts on from its distance and is corrected when you get there. Where the route overlaps itself, the note near the active
+one and in your riding direction is preferred by up to 15 m each (`snapPreferenceMeters`). The off-route message uses the same function.
 
 ### Tuning
 

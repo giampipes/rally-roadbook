@@ -57,6 +57,7 @@
         <span id="offText"></span>
         <button id="btnNearest">Snap to nearest waypoint</button>
       </div>
+      <div id="undoBar" role="status" hidden><span id="undoText"></span><button id="btnUndo">Undo</button></div>
       <div id="toast" role="status" aria-live="polite" hidden></div>
     </div>
   </main>
@@ -85,7 +86,10 @@
     </div>
     <div class="bar main">
       <button id="btnPrev" aria-label="Previous waypoint">&#9650;<small>Prev</small></button>
+      <button id="btnSnap" class="primary">&#128205; Snap<small>closest note</small></button>
       <button id="btnNext" aria-label="Next waypoint">&#9660;<small>Next</small></button>
+    </div>
+    <div class="bar tools">
       <button id="btnFollow">Lock<small>scroll</small></button>
       <button id="btnGps" class="go">Start<small>GPS</small></button>
       <button id="btnReset">Reset<small>trip</small></button>
@@ -151,6 +155,7 @@
       <legend>Remote keys</legend>
       <p class="small"><kbd>+</kbd> <kbd>-</kbd> trip &plusmn;0.01 &nbsp; <kbd>&rarr;</kbd> <kbd>&larr;</kbd> trip &plusmn;0.1<br>
         <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous waypoint<br>
+        <kbd>S</kbd> snap to the closest note<br>
         <kbd>Space</kbd> lock scroll, or play/pause in sim mode</p>
       <p class="small">Last key received: <b id="lastKey">none</b></p>
     </fieldset>

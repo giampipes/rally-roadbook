@@ -132,6 +132,7 @@ function showBook(next, opts) {
   setCalibrating(false);
   book?.view?.destroy();
   book = next;
+  hideUndo();
   strip.replaceChildren(); strip.style.height = '';
   $('welcome').hidden = true; $('line').hidden = false;
   hideToast(); closeDialogs();
@@ -341,6 +342,8 @@ function render() {
     });
   }
   $('stage').classList.toggle('at-note', !!book && engine.points.length > 0 && phase === REACHED && follow);
+  if (!engine.beforeSnap) hideUndo();                    // another correction was made meanwhile
+  $('btnSnap').classList.toggle('idle', !book || !engine.hasCoords || !engine.filter.last);
   showLineTag(); showOffRoute(); showDebug();
   if (Date.now() - savedAt > 2000) saveTrip();
   kick();
@@ -351,6 +354,7 @@ function showLineTag() {
   let text = '';
   const next = engine.points[engine.active];
   if (!follow) { const m = mFor(scroller.scrollTop); if (m !== null) text = `preview ${km(Math.max(0, m))}`; }
+  else if (book && engine.aiming) text = `note ${engine.active + 1}: ${meters(engine.distanceToActive ?? 0)}`;
   else if (book && next && engine.phase === REACHED) text = `at note ${engine.active + 1}`;
   else if (book && next && engine.phase === APPROACH) text = `next in ${km(Math.max(0, next.m - engine.position()))}`;
   $('lineTag').textContent = text;
@@ -421,11 +425,30 @@ function resetTrip() {
   sim?.relocate();
   setFollow(true); saveTrip();
 }
-$('btnNearest').onclick = () => {
-  const r = engine.snapNearest();
-  if (!r) return;
-  setFollow(true); saveTrip();
-  toast(`Now aiming for note ${r.index + 1}, ${meters(r.meters)} away.`);
+
+let undoTimer;
+/** The Snap button, the off-route message and the S key. */
+function snapToClosest() {
+  if (!book) return toast('Open a roadbook first.');
+  const r = engine.snapToClosestWaypoint();
+  if (!r.ok) {
+    return toast({
+      'no-coords': `This ${book.type === 'pdf' ? 'PDF' : 'roadbook'} has no coordinates, so your position cannot be matched to a note. Use the \u2212 and + buttons to correct the trip.`,
+      'no-fix': sim ? 'The simulation has no position while it follows the tripmeter.' : gpsOn ? 'No good GPS position yet. Try again in a moment.' : 'No GPS position yet. Press Start GPS first.',
+      'far': `The closest note is ${meters(r.meters ?? 0)} away. That is too far to snap to.`,
+    }[r.reason], { ms: 5000 });
+  }
+  setFollow(true); saveTrip(); hideToast();
+  $('undoText').textContent = `Snapped to note ${r.index + 1} (${meters(r.meters)} away)`;
+  $('undoBar').hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(hideUndo, 4000);
+}
+function hideUndo() { clearTimeout(undoTimer); $('undoBar').hidden = true; }
+$('btnSnap').onclick = $('btnNearest').onclick = snapToClosest;
+$('btnUndo').onclick = () => {
+  hideUndo();
+  if (engine.undoSnap()) { setFollow(true); saveTrip(); toast(`Back at ${km(engine.total)} km.`, { ms: 2000 }); }
 };
 $('btnResume').onclick = () => setFollow(true);
 
@@ -707,7 +730,7 @@ document.querySelectorAll('[data-adj]').forEach(b => {
 
 const keyActions = {
   plus: () => adjust(10), minus: () => adjust(-10), plusBig: () => adjust(100), minusBig: () => adjust(-100),
-  next: () => snap(1), prev: () => snap(-1),
+  next: () => snap(1), prev: () => snap(-1), snap: snapToClosest,
   space: () => sim ? playSim(!sim.playing) : setFollow(!follow),
   gps: () => $('btnGps').click(),
 };
