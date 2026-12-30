@@ -309,11 +309,24 @@ new ResizeObserver(() => { if (book?.type === 'wp') relayout(); }).observe(strip
 
 /* ============================ Auto-scroll ============================ */
 
-let scrollPos = 0, frameId = 0, lastT = 0;
+let scrollPos = 0, pull = 0, frameId = 0, lastT = 0;      // pull = speed of the correction, px/s
+
+/**
+ * The trip as the strip shows it. engine.position() waits at a note until you
+ * leave it, which is right for the numbers but makes the strip stop and jump.
+ * Here it keeps moving through the note, bounded by how close you came to it.
+ */
+function stripPosition(now) {
+  const { closest, active, phase, points } = engine;
+  if (engine.mode !== 'coord' || phase !== REACHED || !points[active]) return engine.position(now);
+  const glide = engine.isGliding(now) ? engine.rawSpeed * Math.max(0, now - engine.updatedAt) / 1000 : 0;
+  const m = engine.total + engine.offset + glide, note = points[active].m;
+  return closest ? Math.max(note - closest.d, Math.min(note + engine.total - closest.total + glide, m)) : m;
+}
 
 function jumpToLive() {
-  const y = yFor(engine.position());
-  if (y !== null) { scrollPos = y; scroller.scrollTop = y; }
+  const y = yFor(stripPosition(performance.now()));
+  if (y !== null) { scrollPos = y; pull = 0; scroller.scrollTop = y; }
 }
 function kick() { if (!frameId) { lastT = performance.now(); frameId = requestAnimationFrame(frame); } }
 
@@ -323,14 +336,17 @@ function frame(t) {
   const now = performance.now(), dt = Math.min(0.25, Math.max(0, (t - lastT) / 1000));
   lastT = t;
   let busy = false;
-  const y = follow && !calibrating ? yFor(engine.position(now)) : null;
+  const y = follow && !calibrating ? yFor(stripPosition(now)) : null;
   if (y !== null) {
     // GPS arrives about once a second. The engine extends the position with your
     // speed in between: that motion is taken over in full, so that the strip does
-    // not lag and a top edge meets the line on time. Only corrections are eased.
-    scrollPos += y - yFor(engine.position(now - dt * 1000));
-    scrollPos += (y - scrollPos) * (1 - Math.exp(-dt / 0.18));
-    if (Math.abs(y - scrollPos) < 0.4) scrollPos = y; else busy = true;
+    // not lag and a top edge meets the line on time. Corrections and the buttons
+    // start and stop softly (a critically damped spring), without overshooting.
+    scrollPos += y - yFor(stripPosition(now - dt * 1000));
+    const k = 4.7 / settings.glideSeconds, off = scrollPos - y, step = (pull + k * off) * dt, fade = Math.exp(-k * dt);
+    pull = (pull - k * step) * fade;
+    scrollPos = y + (off + step) * fade;
+    if (Math.abs(y - scrollPos) < 0.4 && Math.abs(pull) < 2) { scrollPos = y; pull = 0; } else busy = true;
     scroller.scrollTop = scrollPos;
     busy ||= engine.isGliding(now);
   }
@@ -357,7 +373,7 @@ function setFollow(on, { brief = false } = {}) {
   if (on && !follow) {
     scroller.style.overflowY = 'hidden';                 // stops leftover momentum on iOS
     requestAnimationFrame(() => { scroller.style.overflowY = ''; });
-    scrollPos = scroller.scrollTop;
+    scrollPos = scroller.scrollTop; pull = 0;
   }
   follow = on;
   lockUntil = brief ? 0 : Infinity;

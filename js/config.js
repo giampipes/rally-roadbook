@@ -15,6 +15,7 @@ export const CDN = {
 export const DEFAULT_SETTINGS = {
   dark: false,
   wakeLock: true,
+  glideSeconds: 1.6,    // time the strip takes for a correction or a button: higher = slower
   lineTopPct: 0,        // reading line position, % from the top of the strip (0 = nothing visible above it)
   trackingMode: 'auto', // 'auto', 'gpx', 'coord' (match coordinates) or 'trip' (tripmeter)
   vehicle: 'default',   // a name from TRACKING_PRESETS in trackingEngine.js, or 'custom'

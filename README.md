@@ -61,7 +61,8 @@ The remote must act as a *keyboard*: volume and media buttons are not passed on 
 ## How the app follows you
 
 The strip moves continuously. When the trip equals the distance of a note, the **top edge** of that note is exactly on the red line;
-between two notes the strip moves in proportion to the distance ridden. The line is at the top of the strip, so nothing older is
+between two notes the strip moves in proportion to the distance ridden. It never snaps: corrections, **Prev**, **Next** and **Snap**
+glide to their place in about 1.6 seconds (`glideSeconds` in `js/config.js`). The line is at the top of the strip, so nothing older is
 visible above the current note. Menu > *Reading line* moves it down if you want to keep earlier notes in view.
 
 The active note has a red bar while you approach it and turns green while you are at it.
