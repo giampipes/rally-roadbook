@@ -263,11 +263,11 @@ let laidOut = '';                       // what the PDF strip was last built for
 
 function relayout(force = false) {
   if (!book) return;
-  const H = scroller.clientHeight, lineY = Math.round(H * settings.linePct / 100);
+  const H = scroller.clientHeight, lineY = Math.round(H * settings.lineTopPct / 100);
   // Room above and below, so that any distance can reach the reading line.
   $('roomAbove').style.height = lineY + 'px';
   $('roomBelow').style.height = H - lineY + 'px';
-  $('line').style.top = lineY + 'px';
+  $('line').style.top = scroller.offsetTop + lineY + 'px';
 
   if (book.type === 'pdf') {
     const crop = settings.cropOn ? settings.crop : { top: 0, bottom: 0, left: 0, right: 0 };
@@ -281,13 +281,18 @@ function relayout(force = false) {
       if (sameCols && !follow) scroller.scrollTop = book.view.posToY(pos);
     }
   } else {
-    book.points = book.model.waypoints.map(w => ({ m: w.m, y: w.row.offsetTop + w.row.offsetHeight / 2 }));
+    // A note is at the line when its top edge is. Like offsetTop, but not rounded.
+    const top = strip.getBoundingClientRect().top;
+    book.points = book.model.waypoints.map(w => ({ m: w.m, y: w.row.getBoundingClientRect().top - top }));
   }
   if (follow) jumpToLive();
   updatePdf(true);
 }
 
-/** Strip pixel for a distance, or null when a PDF is not calibrated. */
+/**
+ * Strip pixel for a distance, or null when a PDF is not calibrated: linear
+ * between the top edges of two notes, top_i + progress * (top_i+1 - top_i).
+ */
 function yFor(m) {
   if (!book || !book.points.length) return null;
   if (book.type === 'wp') return interpolate(book.points, m);
@@ -321,8 +326,10 @@ function frame(t) {
   const y = follow && !calibrating ? yFor(engine.position(now)) : null;
   if (y !== null) {
     // GPS arrives about once a second. The engine extends the position with your
-    // speed in between, and this eases the small corrections: the strip glides.
-    scrollPos += (y - scrollPos) * (1 - Math.exp(-dt / 0.3));
+    // speed in between: that motion is taken over in full, so that the strip does
+    // not lag and a top edge meets the line on time. Only corrections are eased.
+    scrollPos += y - yFor(engine.position(now - dt * 1000));
+    scrollPos += (y - scrollPos) * (1 - Math.exp(-dt / 0.18));
     if (Math.abs(y - scrollPos) < 0.4) scrollPos = y; else busy = true;
     scroller.scrollTop = scrollPos;
     busy ||= engine.isGliding(now);
@@ -334,7 +341,7 @@ let pdfY = -1e9;
 function updatePdf(force) {
   if (book?.type !== 'pdf') return;
   const y = scroller.scrollTop, H = scroller.clientHeight;
-  if (force || Math.abs(y - pdfY) > H / 4) { pdfY = y; book.view.update(y - H * settings.linePct / 100, H); }
+  if (force || Math.abs(y - pdfY) > H / 4) { pdfY = y; book.view.update(y - H * settings.lineTopPct / 100, H); }
 }
 scroller.addEventListener('scroll', () => {
   updatePdf();
@@ -592,7 +599,20 @@ $('btnSimDetour').onclick = () => setDetour(!sim.detour);
 // Markers are stored per file and per column mode.
 const marksKey = () => `marks.${book.key}.${settings.pdfCols}`;
 
-function loadMarks() { book.marks = store.load(marksKey(), []); drawMarks(); }
+function loadMarks() { book.marks = store.load(marksKey(), []); drawMarks(); alignOldMarks(); }
+
+/** Markers of earlier versions sat somewhere inside the note: move them to its top edge, once. */
+async function alignOldMarks() {
+  if (!book.marks.some(k => !k.top)) return;
+  const b = book, key = marksKey(), marks = b.marks;
+  try {
+    const moved = await b.view.toBoxTops(marks, (i, n) => { if (book === b) toast(`Aligning the markers, page ${i} of ${n}`, { ms: 0 }); });
+    if (book !== b || b.marks !== marks || marksKey() !== key) return;    // changed meanwhile
+    b.marks = moved.map(({ page, col, km, fy }) => ({ page, col, km, fy, top: 1 }));
+    saveMarks(); relayout();
+    toast('The markers now sit on the top edge of each note.', { ms: 4000 });
+  } catch (e) { console.error(e); if (book === b) hideToast(); }
+}
 function drawMarks() {
   strip.querySelectorAll('.mark').forEach(m => m.remove());
   book.marks.sort((a, b) => a.km - b.km);
@@ -613,7 +633,7 @@ function saveMarks() { store.save(marksKey(), book.marks); drawMarks(); }
 function calText() {
   const n = book.marks.length;
   $('calText').textContent = n < 2
-    ? `Tap the 0.00 note on the strip and enter its distance, then do the same further down (${n} of at least 2). Or let the app look for the distances.`
+    ? `Tap the 0.00 note and enter its distance, then do the same further down (${n} of at least 2). The marker goes to the top edge of the note. Or let the app look for the distances.`
     : `${n} markers. Between markers the scroll is linear, so mark every note you want to be exact. Tap a marker to change it.`;
   $('btnCalClear').disabled = !n;
 }
@@ -626,12 +646,20 @@ function setCalibrating(on) {
 }
 
 let editing = null;                       // {pos, old: marker being changed or null}
-strip.addEventListener('click', e => {
-  if (!calibrating) return;
-  const y = e.clientY - strip.getBoundingClientRect().top;
-  const i = book.points.findIndex(p => Math.abs(p.y - y) < 20);
-  const old = i >= 0 ? book.marks[i] : null;
-  editing = { pos: old || book.view.yToPos(y), old };
+strip.addEventListener('click', async e => {
+  if (!calibrating || $('markDialog').open) return;
+  const b = book, tapped = e.clientY - strip.getBoundingClientRect().top, spot = b.view.yToPos(tapped);
+  const markAt = (y, tolerance) => b.marks[b.points.findIndex(p => Math.abs(p.y - y) < tolerance)] || null;
+  let old = markAt(tapped, 20), edge = null;
+  if (!old) {
+    const fy = await b.view.boxTop(spot).catch(() => null);
+    if (book !== b || !calibrating || $('markDialog').open) return;
+    if (fy !== null) { edge = { ...spot, fy }; old = markAt(b.view.posToY(edge), 3); }
+  }
+  editing = { pos: old || edge || spot, old, edge, spot };
+  const y = b.view.posToY(editing.pos);
+  $('markEdge').checked = true;
+  $('markEdgeRow').hidden = !!old || !edge;
   const guess = old ? old.km : !book.marks.length ? 0 : book.points.length > 1 ? Math.max(0, mFor(y) / 1000) : null;
   $('markInput').value = guess === null ? '' : guess.toFixed(2);
   $('markError').textContent = '';
@@ -643,6 +671,7 @@ $('markForm').addEventListener('submit', e => {
   e.preventDefault();
   const m = readKm($('markInput'));
   if (m === null) { $('markError').textContent = 'Enter a distance such as 12.34'; return; }
+  if (editing.edge && !editing.old) editing.pos = $('markEdge').checked ? editing.edge : editing.spot;
   const { page, col, fy } = editing.pos, y = book.view.posToY(editing.pos);
   // Distances must grow down the strip, or the mapping makes no sense.
   const others = book.points.filter((p, i) => book.marks[i] !== editing.old);
@@ -652,7 +681,7 @@ $('markForm').addEventListener('submit', e => {
     return;
   }
   book.marks = book.marks.filter(k => k !== editing.old);
-  book.marks.push({ page, col, fy, km: m / 1000 });
+  book.marks.push({ page, col, fy, km: m / 1000, top: 1 });
   saveMarks();
   $('markDialog').close();
 });
@@ -828,7 +857,7 @@ function applySettings() {
   $('optCols').checked = settings.pdfCols === 2;
   $('optCrop').checked = settings.cropOn;
   $('cropSliders').hidden = !settings.cropOn;
-  $('optLine').value = settings.linePct; $('outLine').textContent = settings.linePct + '%';
+  $('optLine').value = settings.lineTopPct; $('outLine').textContent = settings.lineTopPct ? settings.lineTopPct + '%' : 'top';
   $('optMode').value = settings.trackingMode;
   $('optVehicle').value = settings.vehicle;
   $('optDebug').checked = settings.debug;
@@ -846,7 +875,7 @@ function setting(id, event, change) {
 }
 setting('optDark', 'change', t => { settings.dark = t.checked; });
 setting('optWake', 'change', t => { settings.wakeLock = t.checked; if (t.checked) requestWake(); else wake?.release(); showWake(); });
-setting('optLine', 'input', t => { settings.linePct = +t.value; relayout(); });
+setting('optLine', 'input', t => { settings.lineTopPct = +t.value; relayout(); });
 setting('optMode', 'change', t => { settings.trackingMode = t.value; engine.setPreferredMode(t.value); showMode(); });
 setting('optDebug', 'change', t => { settings.debug = t.checked; showDebug(); });
 setting('optVehicle', 'change', t => {

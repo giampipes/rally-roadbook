@@ -7,6 +7,10 @@
  *
  * Positions are stored as {page, col, fy}: fy is the height on the page as
  * a fraction, so calibration survives cropping, rotation and resizing.
+ *
+ * A marker belongs on the top edge of its note's box. boxTop() finds that
+ * edge by looking for long horizontal lines in the page, so it also works
+ * for scans without text.
  * ===================================================================== */
 
 export class PdfView {
@@ -128,7 +132,7 @@ export class PdfView {
         const fx = (t.x / w - s.x0) / s.xw, fy = t.y / h;
         if (!m || fx < 0 || fx > 1 || fy < s.y0 || fy > s.y0 + s.yh) continue;
         const item = { km: parseFloat(m[1].replace(',', '.')), page: s.page, col: s.col,
-          fy: Math.min(1, fy + t.size * 0.75 / h) };        // just under the digits, so the line does not hide them
+          fy, up: t.size * 1.2 / h };                       // up: a little above the digits
         const g = groups.find(g => Math.abs(g.fx - fx) < 0.05 && Math.abs(g.size - t.size) < g.size * 0.12);
         if (g) g.items.push(item); else groups.push({ fx, size: t.size, items: [item] });
       }
@@ -139,7 +143,53 @@ export class PdfView {
       const run = longestIncreasing(g.items);
       if (run.length > best.length) best = run;
     }
-    return best.length >= 3 ? best : [];
+    if (best.length < 3) return [];
+    const found = await this.toBoxTops(best, onProgress);
+    // No line above a number (an open first box, for example): use the usual gap.
+    const gaps = found.map((f, i) => f.edge ? best[i].fy - f.fy : null).filter(g => g !== null).sort((a, b) => a - b);
+    const gap = gaps[gaps.length >> 1];
+    return found.map((f, i) => ({ km: f.km, page: f.page, col: f.col, fy: f.edge ? f.fy : Math.max(0, best[i].fy - (gap ?? best[i].up)), top: 1 }));
+  }
+
+  /**
+   * Move positions (in riding order) to the top edge of the box they are in.
+   * Returns copies; edge = false means nothing was found and fy is unchanged.
+   */
+  async toBoxTops(list, onProgress) {
+    const out = [];
+    for (const p of list) {
+      const prev = out[out.length - 1], same = prev && prev.page === p.page && prev.col === p.col;
+      const fy = await this.boxTop(p);
+      const ok = fy !== null && !(same && fy <= prev.fy + 0.002);           // one box, one marker
+      out.push({ ...p, fy: ok ? fy : p.fy, edge: ok });
+      if (!same) onProgress?.(p.page + 1, this.pages.length);
+    }
+    return out;
+  }
+
+  /** Top edge of the box around {page, col, fy}, or null. */
+  async boxTop({ page, col, fy }) {
+    const near = 0.008, edges = (await this.edges(page))[col] || [];
+    const touching = edges.filter(e => Math.abs(e - fy) <= near).sort((a, b) => Math.abs(a - fy) - Math.abs(b - fy))[0];
+    const e = touching ?? edges.filter(e => e < fy).pop();
+    return e !== undefined && fy - e < 0.45 ? e : null;
+  }
+
+  /** Horizontal lines of a page, one list per roadbook column (cached). */
+  async edges(page) {
+    this.found ??= new Map();
+    const key = `${page}.${this.cols}.${this.slices[0]?.x0}.${this.slices[0]?.xw}`;
+    if (!this.found.has(key)) {
+      const p = this.pages[page], scale = 1000 / p.w, canvas = document.createElement('canvas');
+      canvas.width = 1000; canvas.height = Math.round(p.h * scale);
+      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+      await p.page.render({ canvasContext: ctx, viewport: p.page.getViewport({ scale }) }).promise;
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      canvas.width = canvas.height = 0;
+      this.found.set(key, this.slices.filter(s => s.page === page)
+        .map(s => findEdges(data, width, height, Math.round(s.x0 * width), Math.round((s.x0 + s.xw) * width)).map(y => y / height)));
+    }
+    return this.found.get(key);
   }
 
   destroy() {
@@ -148,6 +198,36 @@ export class PdfView {
     this.slices = [];
     this.doc?.destroy();
   }
+}
+
+/**
+ * Rows of an RGBA image that contain a horizontal line at least half as wide
+ * as the column x0..x1. A thin line counts with its top; a filled bar (header,
+ * coloured note) with its top and its bottom.
+ */
+export function findEdges(data, width, height, x0, x1) {
+  const lum = i => (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10;
+  // The paper is the most frequent brightness, so dark PDFs work as well.
+  const seen = new Uint32Array(26);
+  for (let i = 0; i < data.length; i += 4 * 37) seen[Math.floor(lum(i) / 10)]++;
+  const paper = seen.indexOf(Math.max(...seen)) * 10 + 5;
+
+  const edges = [], need = (x1 - x0) * 0.5;
+  let start = -1;
+  for (let y = 0; y <= height; y++) {
+    let run = 0, gap = 0, line = false;
+    for (let x = x0; y < height && x < x1 && !line; x++) {
+      if (Math.abs(lum((y * width + x) * 4) - paper) > 60) { run += gap + 1; gap = 0; line = run >= need; }
+      else if (run && ++gap > 3) run = gap = 0;                           // 3 px: dashed lines and scans
+    }
+    if (line && start < 0) start = y;
+    if (!line && start >= 0) {
+      edges.push(start);
+      if (y - start > height * 0.012) edges.push(y);
+      start = -1;
+    }
+  }
+  return edges;
 }
 
 /** PDF text often comes in fragments ("12", ",", "34"): glue neighbours. */

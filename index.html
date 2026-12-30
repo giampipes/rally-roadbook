@@ -42,7 +42,7 @@
       <div id="roomBelow"></div>
     </div>
     <div id="line" hidden></div>
-    <div id="lineTag"></div>
+    <div id="lineBar"><span id="lineTag"></span></div>
     <section id="welcome" hidden>
       <h1>Rally Roadbook Trainer</h1>
       <p>Open a roadbook, start the GPS, and the strip follows you. You can pick a matching GPX track together with it.</p>
@@ -140,7 +140,7 @@
       <label class="row">Dark mode <input type="checkbox" id="optDark"></label>
       <label class="row">Keep the screen on <input type="checkbox" id="optWake"></label>
       <p id="wakeInfo" class="small"></p>
-      <label class="row">Reading line <input type="range" id="optLine" min="15" max="75" step="1"><output id="outLine"></output></label>
+      <label class="row">Reading line <input type="range" id="optLine" min="0" max="75" step="1"><output id="outLine"></output></label>
     </fieldset>
 
     <fieldset>
@@ -194,6 +194,7 @@
       <input id="markInput" inputmode="decimal" autocomplete="off">
       <button class="primary">Save</button>
     </form>
+    <label class="row" id="markEdgeRow">Put it on the top edge of the note <input type="checkbox" id="markEdge" checked></label>
     <p id="markError" class="error" role="alert"></p>
     <button class="wide" id="btnMarkDelete">Delete this marker</button>
   </dialog>

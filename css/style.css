@@ -66,22 +66,24 @@ button:disabled { opacity: .35; }
 #gAcc.weak .lbl { color: inherit; }
 
 /* ---------- Strip ---------- */
-#stage { position: relative; min-height: 0; overflow: hidden; background: var(--panel); }
+#stage { --bar: 31px; position: relative; min-height: 0; overflow: hidden; background: var(--panel); }
 #scroller {
-  position: absolute; inset: 0; overflow-x: hidden; overflow-y: scroll; overflow-anchor: none;
+  position: absolute; inset: var(--bar) 0 0; overflow-x: hidden; overflow-y: scroll; overflow-anchor: none;
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain; outline: 0; scrollbar-width: none;
 }
 #scroller::-webkit-scrollbar { display: none; }
 #strip { position: relative; background: var(--bg); }
 
-/* The reading line: thin across the paper, with solid pointers at the edges. */
-#line { position: absolute; left: 0; right: 0; height: 0; border-top: 3px solid var(--red); pointer-events: none; z-index: 2; margin-top: -1.5px; }
-#line::before, #line::after { content: ""; position: absolute; top: -12.5px; border: 11px solid transparent; }
-#line::before { left: 0; border-left: 15px solid var(--red); border-right: 0; }
-#line::after { right: 0; border-right: 15px solid var(--red); border-left: 0; }
-/* Sits at the top of the strip, over notes already passed, never over the live one. */
+/* The reading line. Its lower edge is where a note begins, so it never covers
+   the note itself; the pointers stand on it for the same reason. */
+#line { position: absolute; left: 0; right: 0; height: 0; border-top: 3px solid var(--red); pointer-events: none; z-index: 2; margin-top: -3px; }
+#line::before, #line::after { content: ""; position: absolute; bottom: 3px; border-bottom: 14px solid var(--red); }
+#line::before { left: 0; border-right: 16px solid transparent; }
+#line::after { right: 0; border-left: 16px solid transparent; }
+/* Bar between the gauges and the strip: the tag has its own place, over no note. */
+#lineBar { position: absolute; inset: 0 0 auto; height: var(--bar); z-index: 1; display: flex; justify-content: center; background: var(--panel); pointer-events: none; }
 #lineTag {
-  position: absolute; right: 0; top: 0; z-index: 2; padding: 1px 9px; border-radius: 0 0 0 6px; pointer-events: none;
+  height: 26px; line-height: 26px; padding: 0 12px; border-radius: 0 0 6px 6px;
   background: var(--red); color: var(--on-red); font-weight: 800; font-size: 20px; font-variant-numeric: tabular-nums;
 }
 #lineTag:empty { display: none; }
@@ -89,7 +91,7 @@ button:disabled { opacity: .35; }
 /* Green = you are at the note right now. */
 #stage.at-note { --mark: var(--go); --on-mark: var(--on-go); }
 #stage.at-note #line { border-top-color: var(--mark); }
-#stage.at-note #line::before { border-left-color: var(--mark); } #stage.at-note #line::after { border-right-color: var(--mark); }
+#stage.at-note #line::before, #stage.at-note #line::after { border-bottom-color: var(--mark); }
 #stage.at-note #lineTag { background: var(--mark); color: var(--on-mark); }
 
 /* Messages stack at the bottom of the strip; only their buttons take taps. */
@@ -107,8 +109,8 @@ button:disabled { opacity: .35; }
 }
 #undoBar button { min-height: 58px; min-width: 110px; font-size: 19px; background: var(--bg); color: var(--fg); }
 #debug {
-  position: absolute; left: 0; top: 0; z-index: 2; margin: 0; padding: 4px 8px; max-width: calc(100% - 142px); pointer-events: none;
-  white-space: pre-wrap; background: rgb(0 0 0 / .82); color: #fff; font: 600 11.5px/1.35 ui-monospace, Menlo, monospace; border-radius: 0 0 6px 0;
+  position: absolute; left: 0; bottom: 0; z-index: 2; margin: 0; padding: 4px 8px; max-width: 100%; pointer-events: none;
+  white-space: pre-wrap; background: rgb(0 0 0 / .82); color: #fff; font: 600 11.5px/1.35 ui-monospace, Menlo, monospace; border-radius: 0 6px 0 0;
 }
 #toast {
   padding: 10px 12px; border-radius: 6px;
@@ -151,7 +153,7 @@ button:disabled { opacity: .35; }
 .wp.past { background: var(--past); }
 .wp.next { box-shadow: inset 6px 0 0 var(--red); }
 /* "Passing" is shown by colour and by the word on the tag. */
-.wp.reached { box-shadow: inset 10px 0 0 var(--go), inset 0 0 0 3px var(--go); }
+.wp.reached { box-shadow: inset 6px 0 0 var(--go), inset 0 0 0 3px var(--go); }
 .block { padding: 8px 10px; border-bottom: 2px solid var(--rule); font-weight: 650; }
 .block img { display: block; max-width: 100%; max-height: 60vh; margin: auto; }
 

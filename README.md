@@ -60,6 +60,10 @@ The remote must act as a *keyboard*: volume and media buttons are not passed on 
 
 ## How the app follows you
 
+The strip moves continuously. When the trip equals the distance of a note, the **top edge** of that note is exactly on the red line;
+between two notes the strip moves in proportion to the distance ridden. The line is at the top of the strip, so nothing older is
+visible above the current note. Menu > *Reading line* moves it down if you want to keep earlier notes in view.
+
 The active note has a red bar while you approach it and turns green while you are at it.
 
 The pill under the menu button shows what moves the strip: **GPX Locked** (or *GPX Ready* before the first position, *Off Track*
@@ -120,12 +124,15 @@ the radius, because the app checks the whole line between two GPS fixes.
 
 ## PDF calibration
 
+A marker belongs on the **top edge** of its note, because that edge is what meets the reading line. The app looks for the edge itself.
 Roadbook boxes all have the same height, whether the next note is 50 m or 5 km away. With only a start and a finish marker the
 scroll is therefore **only roughly right in between**. Every extra marker makes it exact at that note.
 
-- **Auto-detect** reads the total distances from the PDF's text and places a marker at each one. Always check the blue markers.
-- It cannot read scans. For those, tap each important note and type its total distance.
+- **Auto-detect** reads the total distances from the PDF's text and places a marker on the top edge of each note. Always check the blue markers.
+- It cannot read scans. For those, tap each important note and type its total distance. The marker jumps to the top edge of
+  the box; untick *Put it on the top edge* to keep the exact spot.
 - *Two roadbook columns per page* and *Crop page margins* are in the menu. Markers are remembered per file.
+- Markers from earlier versions are moved to the top edge the first time you open the file.
 
 ## Roadbook files
 
