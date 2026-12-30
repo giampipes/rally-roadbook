@@ -2,6 +2,8 @@
  * config.js - everything you are likely to want to tweak, in one place.
  * ===================================================================== */
 
+export const VERSION = 7;     // shown at the end of the menu; the same number as in sw.js
+
 /** CDN libraries. `integrity` makes the browser refuse a tampered file.
  *  If you change a version here, change it in sw.js too (offline cache). */
 export const CDN = {

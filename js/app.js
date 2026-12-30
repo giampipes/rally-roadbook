@@ -4,9 +4,10 @@
  * draws it. All distances are kept in metres; the screen shows km.
  * ===================================================================== */
 
-import { CDN, DEFAULT_SETTINGS, KEYMAP } from './config.js';
+import { CDN, DEFAULT_SETTINGS, KEYMAP, VERSION } from './config.js';
 import { interpolate } from './geo.js';
-import { TrackingEngine, TRACKING_CONFIG, TRACKING_PRESETS, APPROACH, REACHED, FINISHED } from './trackingEngine.js';
+import { TrackingEngine, TRACKING_CONFIG, TRACKING_PRESETS } from './trackingEngine.js';
+import { StripPosition, noteAtLine } from './strip.js';
 import { GpxEngine, GPX_CONFIG, parseGpx } from './gpxEngine.js';
 import { RouteSimulator } from './simulator.js';
 import { parseRoadbook, sniff } from './parser.js';
@@ -311,21 +312,16 @@ new ResizeObserver(() => { if (book?.type === 'wp') relayout(); }).observe(strip
 
 let scrollPos = 0, pull = 0, frameId = 0, lastT = 0;      // pull = speed of the correction, px/s
 
-/**
- * The trip as the strip shows it. engine.position() waits at a note until you
- * leave it, which is right for the numbers but makes the strip stop and jump.
- * Here it keeps moving through the note, bounded by how close you came to it.
- */
-function stripPosition(now) {
-  const { closest, active, phase, points } = engine;
-  if (engine.mode !== 'coord' || phase !== REACHED || !points[active]) return engine.position(now);
-  const glide = engine.isGliding(now) ? engine.rawSpeed * Math.max(0, now - engine.updatedAt) / 1000 : 0;
-  const m = engine.total + engine.offset + glide, note = points[active].m;
-  return closest ? Math.max(note - closest.d, Math.min(note + engine.total - closest.total + glide, m)) : m;
+const live = new StripPosition(engine);
+
+/** The distance that is at the line on the screen, also while the strip is still gliding there. */
+function shownPosition() {
+  const m = follow && !calibrating ? mFor(scrollPos) : null;
+  return m === null || engine.points.length < 2 ? live.at() : m;
 }
 
 function jumpToLive() {
-  const y = yFor(stripPosition(performance.now()));
+  const y = yFor(live.at());
   if (y !== null) { scrollPos = y; pull = 0; scroller.scrollTop = y; }
 }
 function kick() { if (!frameId) { lastT = performance.now(); frameId = requestAnimationFrame(frame); } }
@@ -336,18 +332,19 @@ function frame(t) {
   const now = performance.now(), dt = Math.min(0.25, Math.max(0, (t - lastT) / 1000));
   lastT = t;
   let busy = false;
-  const y = follow && !calibrating ? yFor(stripPosition(now)) : null;
+  const y = follow && !calibrating ? yFor(live.at(now)) : null;
   if (y !== null) {
     // GPS arrives about once a second. The engine extends the position with your
     // speed in between: that motion is taken over in full, so that the strip does
     // not lag and a top edge meets the line on time. Corrections and the buttons
     // start and stop softly (a critically damped spring), without overshooting.
-    scrollPos += y - yFor(stripPosition(now - dt * 1000));
+    scrollPos += y - yFor(live.at(now - dt * 1000));
     const k = 4.7 / settings.glideSeconds, off = scrollPos - y, step = (pull + k * off) * dt, fade = Math.exp(-k * dt);
     pull = (pull - k * step) * fade;
     scrollPos = y + (off + step) * fade;
     if (Math.abs(y - scrollPos) < 0.4 && Math.abs(pull) < 2) { scrollPos = y; pull = 0; } else busy = true;
     scroller.scrollTop = scrollPos;
+    showNote();
     busy ||= engine.isGliding(now);
   }
   frameId = busy ? requestAnimationFrame(frame) : 0;
@@ -411,40 +408,56 @@ let opening = true;                     // do not overwrite the saved trip befor
 function saveTrip() { if (!sim && !opening) { store.save('trip', engine.snapshot()); savedAt = Date.now(); } }
 
 let marked = '';
-/** Called by the engine whenever something changed. */
-function render() {
-  $('hTotal').textContent = km(engine.total);
-  $('hPartial').textContent = km(engine.partial);
-  showGps();
+/** Trip and partial run on between two GPS fixes, like the strip: both reach 1.29 together. */
+function showTrip() {
+  const now = performance.now();
+  const glide = engine.isGliding(now) ? engine.rawSpeed * Math.max(0, now - engine.updatedAt) / 1000 : 0;
+  for (const [id, m] of [['hTotal', engine.total + glide], ['hPartial', engine.partial + glide]]) {
+    if ($(id).textContent !== km(m)) $(id).textContent = km(m);
+  }
+}
 
-  const { active, phase } = engine, state = `${active} ${phase}`;
+/**
+ * Red bar = the note to come. Green = its top edge has just met the line.
+ * Called in every frame, so that it changes at that moment and not at the next GPS fix.
+ */
+function showNote() {
+  showTrip();
+  const { next, green } = noteAtLine(engine.points, shownPosition()), state = `${next} ${green}`;
   if (book?.type === 'wp' && state !== marked) {
     marked = state;
     book.model.waypoints.forEach((w, k) => {
-      w.row.classList.toggle('past', k < active || phase === FINISHED);
-      w.row.classList.toggle('next', k === active && phase === APPROACH);
-      w.row.classList.toggle('reached', k === active && phase === REACHED);
+      w.row.classList.toggle('past', k < next);
+      w.row.classList.toggle('next', k === next && !green);
+      w.row.classList.toggle('reached', k === next && green);
     });
   }
-  $('stage').classList.toggle('at-note', !!book && engine.points.length > 0 && phase === REACHED && follow);
+  $('stage').classList.toggle('at-note', !!book && green && follow);
+  showLineTag(next, green);
+}
+
+/** Called by the engine whenever something changed. */
+function render() {
+  showGps();
+
+  showNote();
   if (!engine.beforeSnap) hideUndo();                    // another correction was made meanwhile
   $('btnSnap').classList.toggle('idle', !book || !(engine.hasCoords || engine.gpx) || !engine.filter.last);
   $('pill').hidden = !book;
   $('pill').textContent = engine.source.label; $('pill').className = engine.source.state;
-  showLineTag(); showOffRoute(); showDebug();
+  showOffRoute(); showDebug();
   if (Date.now() - savedAt > 2000) saveTrip();
   kick();
 }
 
 /** Tag at the top of the strip: distance left to the next note, or the preview position. */
-function showLineTag() {
+function showLineTag(next = 0, green = false) {
   let text = '';
-  const next = engine.points[engine.active];
+  const note = book && engine.points[next];
   if (!follow) { const m = mFor(scroller.scrollTop); if (m !== null) text = `preview ${km(Math.max(0, m))}`; }
-  else if (book && engine.aiming) text = `note ${engine.active + 1}: ${meters(engine.distanceToActive ?? 0)}`;
-  else if (book && next && engine.phase === REACHED) text = `at note ${engine.active + 1}`;
-  else if (book && next && engine.phase === APPROACH) text = `next in ${km(Math.max(0, next.m - engine.position()))}`;
-  $('lineTag').textContent = text;
+  else if (note && green) text = `at note ${next + 1}`;
+  else if (note) text = `next in ${km(Math.max(0, note.m - shownPosition()))}`;
+  if ($('lineTag').textContent !== text) $('lineTag').textContent = text;
 }
 
 function showGps() {
@@ -564,7 +577,7 @@ function stopGps() {
   gpsOn = false;
   $('btnGps').innerHTML = 'Start<small>GPS</small>';
   $('btnGps').classList.replace('on', 'go');
-  render(); saveTrip();
+  render(); saveTrip(); useNewVersion();
 }
 setInterval(() => { if (gpsOn) showGps(); }, 2000);         // notices when the signal is lost
 
@@ -598,7 +611,7 @@ function exitSim(silent) {
   if (!silent) toast(`Simulation ended. Trip back to ${km(engine.total)} km.`);
 }
 function playSim(on) {
-  if (on && (engine.phase === FINISHED || (engine.points.length && engine.active === engine.points.length - 1 && engine.phase === REACHED))) resetTrip();
+  if (on && (engine.phase === 'finished' || (engine.points.length && engine.active === engine.points.length - 1 && engine.phase === 'reached'))) resetTrip();
   if (on) { setFollow(true); requestWake(); sim.play(); } else if (sim.playing) sim.pause();
   $('btnSimPlay').textContent = on ? 'Pause' : 'Play';
   $('btnSimPlay').classList.toggle('on', on);
@@ -769,8 +782,16 @@ function showWake() {
     : 'Not supported here. Set the auto-lock of the phone to "Never" while you ride.';
 }
 document.addEventListener('pointerup', () => requestWake());
+let newVersion = false, started = false;
+/** Start a downloaded update, but never during a ride or while you are typing. */
+function useNewVersion() {
+  if (!newVersion || !started) return;
+  if (gpsOn || sim || calibrating || document.querySelector('dialog[open]')) return;
+  newVersion = false; saveTrip(); location.reload();
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return saveTrip();
+  useNewVersion();
   requestWake();                                       // the system drops the lock in the background
   if (gpsOn) engine.resume();                          // iOS may have frozen the old watch
 });
@@ -950,8 +971,17 @@ ready = true;
 applySettings();
 setFollow(true);
 render();
+$('version').textContent = `Version ${VERSION}`;
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch(e => console.warn('No offline mode:', e));
+  const sw = navigator.serviceWorker, updating = !!sw.controller;       // no controller = very first visit
+  sw.register('sw.js').then(reg => {
+    // An installed app can stay in memory for days, so also look when it comes back to the screen.
+    let looked = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - looked > 600000) { looked = Date.now(); reg.update().catch(() => {}); }
+    });
+  }).catch(e => console.warn('No offline mode:', e));
+  sw.addEventListener('controllerchange', () => { newVersion = updating; useNewVersion(); });
 }
 (async () => {
   const last = await store.loadFile();
@@ -959,4 +989,5 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
   if (last?.demo) await openDemo({ restore: true });
   else if (last?.buffer) await openBuffer(last.name, last.buffer, { restore: true, force: last.force });
   if (!book) { $('welcome').hidden = false; }
+  started = true; useNewVersion();
 })();

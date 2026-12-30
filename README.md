@@ -65,7 +65,8 @@ between two notes the strip moves in proportion to the distance ridden. It never
 glide to their place in about 1.6 seconds (`glideSeconds` in `js/config.js`). The line is at the top of the strip, so nothing older is
 visible above the current note. Menu > *Reading line* moves it down if you want to keep earlier notes in view.
 
-The active note has a red bar while you approach it and turns green while you are at it.
+The note to come has a red bar. It turns green at the moment its top edge meets the line, and stays green for up to 25 m (less if the
+next note is close). With coordinates, this uses your place on the route of the file, so an inaccurate trip does not matter.
 
 The pill under the menu button shows what moves the strip: **GPX Locked** (or *GPX Ready* before the first position, *Off Track*
 beside the track), **Coord Match** or **Tripmeter**. In automatic mode the first one that is possible is used, in this order.
@@ -153,7 +154,8 @@ voice notes (they have a button), and photos bundled separately in the archive.
 - **Keep the app on screen.** Phones stop a web page's GPS when it is in the background or the screen is locked. When you come
   back, the missing part is added as a straight line and the app tells you.
 - **Screen stays on:** needs iOS 16.4 or later, and iOS 18.4 or later for the installed app. Otherwise set Auto-Lock to *Never*.
-- **After changing the code**, open the app twice: the first start still shows the stored version. New files must also be listed in `sw.js`.
+- **After changing the code**, raise the number in `sw.js` and `VERSION` in `js/config.js`. Installed apps download it in the background and
+  restart by themselves, but not while the GPS or Sim mode is on. The menu shows the version at the end. New files must also be listed in `sw.js`.
 - Do not operate the app while riding on public roads.
 
 ## Files
@@ -163,6 +165,7 @@ voice notes (they have a button), and photos bundled separately in the archive.
     js/config.js        defaults, key mapping, CDN addresses
     js/app.js           interface, tripmeter, auto-scroll, simulator, calibration
     js/gpxEngine.js     GPX parser, place on the track, distance beside it
+    js/strip.js         which distance is at the reading line, when a note is green
     js/trackingEngine.js  thresholds, GPS filter, waypoint state machine, trip, off-route recovery
     js/simulator.js     fake GPS for sim mode
     js/geo.js           Haversine distance and other geometry
